@@ -1,0 +1,84 @@
+# FINBATCH / 金融日终风控调度工作台
+
+![工作台](docs/screenshots/workbench.png)
+
+六个相互依赖的日终任务，在同一屏完成参数编辑、调度预演、实时执行、故障熔断与风控明细查看。界面以电光黄、黑灰网格、建筑式连线和大数字呈现时间与数据。
+
+## 启动
+
+安装 **Python 3.11+**，在项目根目录执行：
+
+```powershell
+python start.py
+```
+
+打开 **http://127.0.0.1:8000**。首次运行创建独立虚拟环境、安装依赖、初始化 SQLite 并生成 3,000 笔流水。前端构建产物与本地字体已随项目提供。
+
+本机 Windows / Python 3.11 从交付 ZIP 解压、新建虚拟环境实测：**28.37 秒可打开工作台，32.37 秒完成首次真实执行与结果校验**。原始结果见 [zip-start.json](docs/zip-start.json)。
+
+也可以逐步启动：
+
+```powershell
+cd backend
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m app
+```
+
+macOS / Linux 将以上 `.venv\Scripts\python` 换为 `.venv/bin/python`。数据保存在 `backend/data/finbatch.db`；使用一个后端进程运行。
+
+## 三分钟演示
+
+1. 默认配置：查看串行 **5,820 ms**、双 worker **3,900 ms**，关键路径 **T1 → T3 → T5 → T6**。
+2. 点击「启动执行」：观察节点、实际时间轴与 T4 分批进度；完成后查看 13 笔命中交易、四条规则和分页明细。
+3. 将并发改成 **1**，重新评估：工期变为 **5,820 ms**，时间轴显示资源等待。
+4. 切换 **5K** 数据，重新评估：T4 由 720 ms 变为 1,200 ms，关键路径切换为 **T1 → T3 → T4 → T6**，工期 **4,100 ms**。
+5. 指定 **T2** 故障并执行：T4、T6 立即跳过；T3、T5 正常完成。故障场景单独展示预计终止时间与熔断数量。
+6. 展开 T1 的依赖选项，勾选 T6 后评估：完整循环路径与对应边标红。取消 T6 后恢复。
+7. 打开「运行档案」回看配置与结果快照，再点击「返回当前配置」继续操作。
+
+配置变更后，先评估再执行；「保存配置」将当前合法任务定义写入数据库。顶部首次载入会自动评估默认任务。图中的「新建依赖」也可直接添加一条上游关系。
+
+## 实现
+
+- **调度**：纯 Python DAG 校验、带闭环路径的 DFS、CPM、bottom-level 优先的确定性列表调度；显式分配 worker，区分依赖关键路径和资源约束链。
+- **执行**：单写入者异步状态机；全传递闭包熔断；任务超时；独立故障包装器；单活跃批次。
+- **数据**：SQLite WAL、整数分金额、固定种子造数；T4 真实计算大额、高风险账户、拆分转账、十分钟滑窗规则。规则阈值是本项目的业务演示配置。
+- **结果**：T4 成功状态、命中记录与事件在同一事务提交。历史命中保存完整交易字段，重建数据不改变历史报告。
+- **实时**：持久化递增事件序号；SSE 断线按 Last-Event-ID 补读、15 秒心跳；三次连续连接错误后切换 500 ms 轮询，终态关闭连接。
+- **前端**：React + TypeScript + SVG，桌面分区布局、手机纵向布局；键盘操作、文本与符号状态、减少动态效果偏好、本地字体。
+
+算法推导见 [docs/algorithm.md](docs/algorithm.md)，设计与协作记录见 [DESIGN.md](DESIGN.md)、[docs/ai-log.md](docs/ai-log.md)。[演示视频](docs/demo.webm) 与 [验收记录](docs/verification.md) 随项目提供。接口可直接查看 [OpenAPI 文档](http://127.0.0.1:8000/docs)。
+
+## 开发与验证
+
+Python：
+
+```powershell
+cd backend
+.venv\Scripts\python -m pip install -r requirements-dev.txt
+.venv\Scripts\python -m pytest -q
+.venv\Scripts\python -m ruff check app tests
+.venv\Scripts\python -m mypy --strict app/domain
+```
+
+前端需要 **Node.js 20.19+ 或 22.12+**：
+
+```powershell
+cd frontend
+npm ci
+npm run dev
+```
+
+开发界面 http://127.0.0.1:5173，API 代理到 8000。验证与构建使用 `npm test`、`npm run typecheck`、`npm run build`。重新构建后由后端直接提供 `frontend/dist`。
+
+`DB_PATH`、`HOST`、`PORT` 可通过环境变量配置；`TIME_SCALE=0.01` 用于加速测试，计时字段仍输出归一化的逻辑毫秒。默认执行引入按运行 ID 确定的小幅耗时抖动，实际偏差在时间轴右端显示。
+
+Docker：
+
+```text
+docker build -t finbatch .
+docker run --rm -p 8000:8000 -v finbatch-data:/app/backend/data finbatch
+```
+
+GitHub Actions 包含后端测试、静态检查与前端测试、类型检查、构建。前端 `dist` 随交付保留，使评审启动只需 Python。

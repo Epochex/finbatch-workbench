@@ -1,0 +1,17 @@
+backend/.venv/
+backend/data/
+__pycache__/
+.pytest_cache/
+.hypothesis/
+.mypy_cache/
+.ruff_cache/
+frontend/node_modules/
+output/playwright/.cache/
+*.log
+feishu-source.html
+delivery/
+.playwright-cli/
+output/
+requirements-source.txt
+docs/employer-brief.txt
+frontend/*.tsbuildinfo

@@ -1,0 +1,9 @@
+from typing import Any, Protocol
+
+
+class RunRepository(Protocol):
+    def summary(self) -> dict[str, Any]: ...
+    def rows(self) -> list[dict[str, Any]]: ...
+    def publish(
+        self, snapshot: dict[str, Any], type: str, hits: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]: ...
