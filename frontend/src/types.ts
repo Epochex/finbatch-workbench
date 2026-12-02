@@ -91,7 +91,13 @@ export type Report = {
   affected_accounts: number;
   by_rule: Record<string, number>;
   by_severity: Record<string, number>;
-  rules: { rule: string; name: string; severity: string; count: number }[];
+  rules: {
+    rule: string;
+    name: string;
+    severity: string;
+    score?: number;
+    count: number;
+  }[];
 };
 export type HitPage = {
   items: Hit[];

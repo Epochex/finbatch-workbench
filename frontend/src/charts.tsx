@@ -1,382 +1,368 @@
-import { useMemo, useState } from "react";
-import { label, layout, ms, symbol } from "./lib";
-import type { Workbench } from "./useWorkbench";
+import { useMemo } from "react";
+import { label, layout, ms, number } from "./lib";
+import type { Plan, Run, Task } from "./types";
 
-export function Graph({
-  w,
-  hover,
-  setHover,
-}: {
-  w: Workbench;
+const W = 150,
+  H = 66;
+const nodeShape = `M0 0H${W}V${H}H0Z`;
+
+type ChartProps = {
+  tasks: Task[];
+  plan: Plan | null;
+  run: Run | null;
+  cycle: string[];
+  failure: string;
+  selected: string;
   hover: string;
-  setHover: (id: string) => void;
-}) {
-  const { viewTasks: tasks, plan, run, cycle } = w;
+  elapsed: number;
+  running: boolean;
+  onSelect: (id: string) => void;
+  onHover: (id: string) => void;
+  onTrace?: (key: string) => void;
+};
+
+/** 祖先 + 后代，用于悬停时高亮整条依赖链 */
+function lineage(tasks: Task[], id: string) {
+  const set = new Set<string>();
+  if (!id) return set;
+  const up = new Set([id]),
+    down = new Set([id]);
+  for (let i = 0; i < tasks.length; i++)
+    for (const t of tasks) {
+      if (up.has(t.id)) t.deps.forEach((p) => up.add(p));
+      if (t.deps.some((p) => down.has(p))) down.add(t.id);
+    }
+  [...up, ...down].forEach((x) => set.add(x));
+  return set;
+}
+
+function curve(
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  fromEdge = true,
+) {
+  const ax = a.x + (fromEdge ? W : W / 2),
+    ay = a.y + H / 2,
+    bx = b.x + (fromEdge ? 0 : W / 2),
+    by = b.y + H / 2;
+  if (bx <= ax)
+    return `M${ax} ${ay}C${ax + 70} ${ay + 130},${bx - 70} ${by + 130},${bx} ${by}`;
+  const mid = (ax + bx) / 2;
+  return `M${ax} ${ay}C${mid} ${ay},${mid} ${by},${bx} ${by}`;
+}
+
+export function Graph(p: ChartProps) {
+  const { tasks, plan, run, cycle, selected, hover } = p;
   const { positions, width, height } = useMemo(() => layout(tasks), [tasks]);
   const byRun = new Map(run?.tasks.map((t) => [t.id, t]) ?? []);
   const byPlan = new Map(plan?.tasks.map((t) => [t.id, t]) ?? []);
-  const [from, setFrom] = useState("");
-  const [selected, setSelected] = useState("");
-  const highlight = new Set<string>();
-  if (hover) {
-    const ancestors = new Set([hover]),
-      descendants = new Set([hover]);
-    for (let i = 0; i < tasks.length; i++)
-      for (const t of tasks) {
-        if (ancestors.has(t.id)) t.deps.forEach((p) => ancestors.add(p));
-        if (t.deps.some((p) => descendants.has(p))) descendants.add(t.id);
-      }
-    for (const id of [...ancestors, ...descendants]) highlight.add(id);
-  }
+  const lit = lineage(tasks, hover || selected);
+  const focus = hover || selected;
+  const cp = cycle.length ? [] : (plan?.critical_path ?? []);
+  const cutOff = (id: string) =>
+    byRun.get(id)?.status === "SKIPPED" || (!run && !!byPlan.get(id)?.will_skip);
+  const guide = cp
+    .slice(1)
+    .map((id, i) => {
+      const a = positions[cp[i]],
+        b = positions[id];
+      return a && b && !cutOff(id) ? curve(a, b, false) : "";
+    })
+    .join(" ");
+  const onEdge = (from: string, to: string, chain: string[]) =>
+    chain.some((id, i) => id === from && chain[i + 1] === to);
+
   return (
-    <div className="graph-wrap">
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        role="img"
-        aria-label="任务依赖拓扑图"
-      >
-        <defs>
-          <pattern
-            id="dots"
-            width="16"
-            height="16"
-            patternUnits="userSpaceOnUse"
-          >
-            <circle cx="1" cy="1" r=".7" fill="#b6b6bd" />
-          </pattern>
-          <marker
-            id="arrow"
-            viewBox="0 0 10 10"
-            refX="9"
-            refY="5"
-            markerWidth="5"
-            markerHeight="5"
-            orient="auto-start-reverse"
-          >
-            <path d="M0 0L10 5 0 10" fill="none" stroke="context-stroke" />
-          </marker>
-          <pattern
-            id="skip"
-            width="5"
-            height="5"
-            patternTransform="rotate(45)"
-            patternUnits="userSpaceOnUse"
-          >
-            <line x1="0" x2="0" y2="5" stroke="#8a8a90" />
-          </pattern>
-        </defs>
-        <rect width={width} height={height} fill="url(#dots)" />
-        {tasks.flatMap((t) =>
-          t.deps.map((p) => {
-            const a = positions[p],
-              b = positions[t.id];
-            if (!a || !b) return null;
-            const critical = plan?.critical_path.some(
-              (id, i) => id === p && plan.critical_path[i + 1] === t.id,
-            );
-            const cyclic = cycle.some(
-              (id, i) => id === p && cycle[i + 1] === t.id,
-            );
-            const reverse = b.x <= a.x;
-            const d = reverse
-              ? `M${a.x + 132} ${a.y + 30}C${a.x + 190} ${a.y + 120},${b.x - 65} ${b.y + 120},${b.x} ${b.y + 30}`
-              : `M${a.x + 132} ${a.y + 30}C${a.x + 156} ${a.y + 30},${b.x - 24} ${b.y + 30},${b.x} ${b.y + 30}`;
-            return (
-              <path
-                key={p + t.id}
-                d={d}
-                className={`edge ${cyclic ? "cycle" : critical ? "critical" : ""}`}
-                markerEnd="url(#arrow)"
-                style={{ opacity: hover && !highlight.has(t.id) ? 0.2 : 1 }}
-              />
-            );
-          }),
-        )}
-        {tasks.map((t) => {
-          const p = positions[t.id],
-            s = byRun.get(t.id),
-            pt = byPlan.get(t.id);
-          const status = s?.status ?? "PENDING";
-          const skipped = status === "SKIPPED" || (!run && pt?.will_skip);
+    <svg
+      className="graph"
+      viewBox={`-8 0 ${width + 16} ${height + 14}`}
+      role="group"
+      aria-label="任务依赖拓扑：点击节点查看详情"
+    >
+      <defs>
+        <pattern id="hatch" width="6" height="6" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
+          <rect width="3" height="6" className="hatch-fill" />
+        </pattern>
+        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M1 1L9 5 1 9" fill="none" stroke="context-stroke" strokeWidth="1.5" />
+        </marker>
+      </defs>
+
+      {/* 黄色引导带：关键路径 */}
+      {guide && <path key={guide} className="guide-band" d={guide} pathLength={1} />}
+
+      {tasks.flatMap((t) =>
+        t.deps.map((dep) => {
+          const a = positions[dep],
+            b = positions[t.id];
+          if (!a || !b) return null;
+          const critical = onEdge(dep, t.id, cp);
+          const cyclic = onEdge(dep, t.id, cycle);
+          const cut = !!byPlan.get(t.id)?.will_skip || byRun.get(t.id)?.status === "SKIPPED";
+          const dim = focus && !(lit.has(dep) && lit.has(t.id));
           return (
-            <g
-              key={t.id}
-              className={`node ${status.toLowerCase()} ${pt?.is_critical ? "cp" : ""} ${cycle.includes(t.id) ? "cycle" : ""}`}
-              transform={`translate(${p.x},${p.y})`}
-              tabIndex={0}
-              role="button"
-              aria-label={`${t.id} ${t.name} ${label[status]}`}
-              onMouseEnter={() => setHover(t.id)}
-              onMouseLeave={() => setHover("")}
-              onFocus={() => setHover(t.id)}
-              onBlur={() => setHover("")}
-              onClick={() => {
-                setSelected(t.id);
-                setHover(t.id);
-                if (t.id === "T4")
-                  document
-                    .getElementById("risk")
-                    ?.scrollIntoView({
-                      behavior: window.matchMedia(
-                        "(prefers-reduced-motion: reduce)",
-                      ).matches
-                        ? "auto"
-                        : "smooth",
-                      block: "nearest",
-                    });
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  setSelected(t.id);
-                  setHover(t.id);
-                }
-                if (e.key === "Escape") {
-                  setSelected("");
-                  setHover("");
-                }
-              }}
-              style={{
-                opacity:
-                  hover && !highlight.has(t.id) ? 0.25 : skipped ? 0.5 : 1,
-              }}
-            >
-              <rect className="node-bg" width="132" height="70" />
-              {skipped && (
-                <rect width="132" height="70" fill="url(#skip)" opacity=".16" />
-              )}
-              <text className="node-id" x="10" y="19">
-                {t.id}
-              </text>
-              <text x="120" y="19" textAnchor="end" className="node-symbol">
-                {symbol[status]}
-              </text>
-              <text x="10" y="36" className="node-name">
-                {t.name}
-              </text>
-              <line
-                x1="10"
-                x2="122"
-                y1="44"
-                y2="44"
-                stroke="currentColor"
-                opacity=".2"
+            <g key={dep + t.id} className={"edge" + (dim ? " dim" : "")}>
+              <path
+                d={curve(a, b)}
+                className={cyclic ? "cyclic" : critical ? "critical" : cut ? "cut" : ""}
+                markerEnd="url(#arrow)"
               />
-              <text x="10" y="59" className="node-time">
-                {ms(pt?.duration_ms ?? t.duration_ms)}
-              </text>
-              <text x="122" y="59" textAnchor="end" className="node-state">
-                {status === "RUNNING" && t.id === "T4"
-                  ? `${s?.progress}/${s?.total_batches}`
-                  : label[status]}
-              </text>
-              <title>
-                {s?.error ??
-                  (pt?.will_skip
-                    ? "上游失败后跳过"
-                    : `${t.id}：浮动 ${pt?.slack_ms ?? 0} ms`)}
-              </title>
+              <circle cx={a.x + W} cy={a.y + H / 2} r="2.5" className="edge-dot" />
             </g>
           );
-        })}
-      </svg>
-      <div className="graph-footer">
-        <span>依赖方向 →</span>
-        <span>点击节点查看 / 关键路径加粗</span>
-      </div>
-      {!w.running && !w.historical && (
-        <div className="connect-control">
-          <button
-            className={from ? "armed" : ""}
-            onClick={() => setFrom(from ? "" : selected || "T6")}
-          >
-            {from ? `连线源 ${from} · 取消` : "＋ 新建依赖"}
-          </button>
-          {from && (
-            <div className="connect-options">
-              {tasks
-                .filter((t) => t.id !== from)
-                .map((t) => (
-                  <button
-                    key={t.id}
-                    onClick={() => {
-                      if (!t.deps.includes(from))
-                        w.edit(t.id, { deps: [...t.deps, from] });
-                      setFrom("");
-                    }}
-                  >
-                    {from} → {t.id}
-                  </button>
-                ))}
-            </div>
-          )}
-        </div>
+        }),
       )}
-    </div>
+
+      {tasks.map((t) => {
+        const pos = positions[t.id];
+        if (!pos) return null;
+        const live = byRun.get(t.id),
+          planned = byPlan.get(t.id);
+        const status = live?.status ?? "PENDING";
+        const predictedSkip = !run && !!planned?.will_skip;
+        const isTarget = p.failure === t.id;
+        const cls = [
+          "node",
+          status.toLowerCase(),
+          planned?.is_critical && !cycle.length ? "critical" : "",
+          cycle.includes(t.id) ? "cyclic" : "",
+          predictedSkip ? "will-skip" : "",
+          selected === t.id ? "selected" : "",
+          focus && !lit.has(t.id) ? "dim" : "",
+        ].join(" ");
+        const duration = planned?.duration_ms ?? t.duration_ms;
+        const actual =
+          live?.actual_start_ms != null
+            ? (live.actual_end_ms ?? p.elapsed) - live.actual_start_ms
+            : null;
+        const state =
+          status === "RUNNING" && live && live.total_batches > 1
+            ? `扫描 ${live.progress}/${live.total_batches}`
+            : predictedSkip
+              ? "预计跳过"
+              : isTarget && !run
+                ? "注入故障"
+                : label[status];
+        return (
+          <g
+            key={t.id}
+            className={cls}
+            data-src={"node:" + t.id}
+            transform={`translate(${pos.x},${pos.y})`}
+            tabIndex={0}
+            role="button"
+            aria-pressed={selected === t.id}
+            aria-label={`${t.id} ${t.name}，${state}，预计 ${duration} 毫秒`}
+            onMouseEnter={() => p.onHover(t.id)}
+            onMouseLeave={() => p.onHover("")}
+            onFocus={() => p.onHover(t.id)}
+            onBlur={() => p.onHover("")}
+            onClick={() => p.onSelect(selected === t.id ? "" : t.id)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                p.onSelect(selected === t.id ? "" : t.id);
+              }
+              if (e.key === "Escape") p.onSelect("");
+            }}
+          >
+            <rect className="hit" x="-6" y="-6" width={W + 12} height={H + 12} />
+            <path className="node-bg" d={nodeShape} />
+            {(status === "SKIPPED" || predictedSkip) && (
+              <path d={nodeShape} fill="url(#hatch)" className="node-hatch" />
+            )}
+            <rect className="node-strip" width="3" height={H} />
+            <text className="node-id" x="14" y="22">
+              {t.id}
+            </text>
+            <text className="node-name" x="40" y="21">
+              {t.name}
+            </text>
+            <line className="node-rule" x1="14" x2={W - 12} y1="33" y2="33" />
+            <text className="node-time" x="14" y="52">
+              {actual != null ? number(Math.round(actual)) : number(duration)}
+              <tspan className="node-unit"> ms</tspan>
+            </text>
+            <text className="node-state" x={W - 10} y="52" textAnchor="end">
+              {state}
+            </text>
+            {isTarget && <rect className="signal" x={W - 12} y="-6" width="12" height="12" />}
+            {status === "RUNNING" && live && live.total_batches > 1 && (
+              <g className="node-progress" transform={`translate(14 ${H - 7})`}>
+                {Array.from({ length: live.total_batches }, (_, i) => (
+                  <rect
+                    key={i}
+                    x={(i * (W - 26)) / live.total_batches}
+                    width={(W - 26) / live.total_batches - 2}
+                    height="3"
+                    className={i < live.progress ? "on" : ""}
+                  />
+                ))}
+              </g>
+            )}
+          </g>
+        );
+      })}
+    </svg>
   );
 }
 
-export function Timeline({
-  w,
-  hover,
-  setHover,
-}: {
-  w: Workbench;
-  hover: string;
-  setHover: (id: string) => void;
-}) {
-  const { plan, run } = w;
+export function Timeline(p: ChartProps) {
+  const { plan, run } = p;
+  const left = 132,
+    span = 590,
+    rowH = 30,
+    top = 28;
   const max =
     Math.max(
       plan?.parallel_ms ?? 4000,
       ...(plan?.tasks.map((t) => (t.end_ms ?? 0) + t.slack_ms) ?? []),
-      run ? w.elapsed : 0,
+      run ? p.elapsed : 0,
+      run?.actual_ms ?? 0,
       1,
-    ) * 1.08;
-  const x = (value: number) => 112 + (value / max) * 620;
-  const runById = new Map(run?.tasks.map((t) => [t.id, t]) ?? []);
+    ) * 1.06;
+  const x = (v: number) => left + (v / max) * span;
+  const byRun = new Map(run?.tasks.map((t) => [t.id, t]) ?? []);
+  const step = max > 6000 ? 1000 : 500;
+  const ticks = Array.from({ length: Math.floor(max / step) + 1 }, (_, i) => i * step);
+  const rows = plan?.tasks ?? [];
+  const height = top + rows.length * rowH + 22;
+  const focus = p.hover || p.selected;
+  const shown = run ? (p.running ? p.elapsed : run.actual_ms) : 0;
+  // 两条竖线标签分别朝外侧排布，避免重叠
+  const actualRight = !!plan && shown >= plan.parallel_ms;
   return (
-    <div className="timeline">
-      <svg viewBox="0 0 790 292" role="img" aria-label="预计与实际执行甘特图">
-        <defs>
-          <pattern
-            id="waiting"
-            width="5"
-            height="5"
-            patternTransform="rotate(45)"
-            patternUnits="userSpaceOnUse"
+    <svg className="timeline" viewBox={`0 0 780 ${height}`} role="group" aria-label="预计与实际执行时间轴">
+      <defs>
+        <pattern id="wait" width="5" height="5" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
+          <rect width="2" height="5" className="hatch-fill" />
+        </pattern>
+      </defs>
+      {ticks.map((v) => (
+        <g key={v} className="tick">
+          <line x1={x(v)} x2={x(v)} y1={top - 6} y2={height - 18} className={v % 1000 ? "minor" : ""} />
+          {v % 1000 === 0 && (
+            <text x={x(v)} y={top - 12} textAnchor="middle">
+              {(v / 1000).toFixed(0)}s
+            </text>
+          )}
+        </g>
+      ))}
+      {rows.map((pt, i) => {
+        const y = top + i * rowH;
+        const t = byRun.get(pt.id);
+        const start = t?.actual_start_ms;
+        const end = t?.actual_end_ms ?? (t?.status === "RUNNING" ? p.elapsed : null);
+        const ps = pt.start_ms ?? pt.es,
+          pe = pt.end_ms ?? ps;
+        const actual = start != null && end != null ? end - start : null;
+        const delta = actual != null && t?.status === "SUCCESS" ? (actual / pt.duration_ms - 1) * 100 : null;
+        const cls = [
+          "row",
+          pt.is_critical ? "critical" : "",
+          p.selected === pt.id ? "selected" : "",
+          focus && focus !== pt.id ? "dim" : "",
+        ].join(" ");
+        return (
+          <g
+            key={pt.id}
+            className={cls}
+            data-src={"row:" + pt.id}
+            onMouseEnter={() => p.onHover(pt.id)}
+            onMouseLeave={() => p.onHover("")}
+            onClick={() => p.onSelect(p.selected === pt.id ? "" : pt.id)}
           >
-            <line x1="0" y1="0" x2="0" y2="5" stroke="#777" strokeWidth="1" />
-          </pattern>
-        </defs>
-        {[0, 1, 2, 3, 4].map((i) => (
-          <g key={i}>
-            <line
-              x1={x((max * i) / 4)}
-              x2={x((max * i) / 4)}
-              y1="30"
-              y2="269"
-              className="gridline"
-            />
-            <text x={x((max * i) / 4)} y="18" className="axis">
-              {((max * i) / 4000).toFixed(1)} s
+            <rect className="row-bg" x="0" y={y} width="780" height={rowH} />
+            <text className="row-id" x="4" y={y + 19}>
+              {pt.id}
             </text>
-          </g>
-        ))}
-        {plan?.tasks.map((pt, i) => {
-          const y = 44 + i * 36,
-            t = runById.get(pt.id),
-            start = t?.actual_start_ms,
-            end =
-              t?.actual_end_ms ?? (t?.status === "RUNNING" ? w.elapsed : null);
-          const predictedStart = pt.start_ms ?? pt.es,
-            predictedEnd = pt.end_ms ?? predictedStart;
-          return (
-            <g
-              key={pt.id}
-              className={
-                hover === pt.id ? "timeline-row active" : "timeline-row"
-              }
-              onMouseEnter={() => setHover(pt.id)}
-              onMouseLeave={() => setHover("")}
-            >
+            <text className="row-name" x="30" y={y + 19}>
+              {pt.name}
+            </text>
+            {pt.resource_wait_ms > 0 && !pt.will_skip && (
               <rect
-                x="0"
-                y={y - 9}
-                width="790"
-                height="34"
-                className="row-bg"
+                className="wait-bar"
+                x={x(ps - pt.resource_wait_ms)}
+                y={y + 7}
+                width={(pt.resource_wait_ms / max) * span}
+                height="9"
+                fill="url(#wait)"
               />
-              <text x="0" y={y + 6} className="row-name">
-                {pt.id}
+            )}
+            {pt.will_skip ? (
+              <text className="row-skip" x={Math.min(x(ps) + 4, left + span - 110)} y={y + 15}>
+                ↳ 上游失败，预计跳过
               </text>
-              <text x="31" y={y + 6} className="row-label">
-                {pt.name.slice(0, 4)}
-              </text>
-              {pt.resource_wait_ms > 0 && (
-                <rect
-                  x={x(predictedStart - pt.resource_wait_ms)}
-                  y={y - 3}
-                  width={(pt.resource_wait_ms / max) * 620}
-                  height="8"
-                  fill="url(#waiting)"
-                />
-              )}
-              {!pt.will_skip && (
-                <>
-                  <rect
-                    className="estimated-bar"
-                    x={x(predictedStart)}
-                    y={y - 3}
-                    width={Math.max(
-                      1,
-                      ((predictedEnd - predictedStart) / max) * 620,
-                    )}
-                    height="8"
-                  />
-                  {pt.slack_ms > 0 && (
-                    <line
-                      x1={x(predictedEnd)}
-                      x2={x(predictedEnd + pt.slack_ms)}
-                      y1={y + 1}
-                      y2={y + 1}
-                      className="slack-line"
-                    />
-                  )}
-                </>
-              )}
-              {start != null && end != null && (
-                <rect
-                  className={`actual-bar ${t?.status.toLowerCase()}`}
-                  x={x(start)}
-                  y={y + 9}
-                  width={Math.max(1, ((end - start) / max) * 620)}
-                  height="8"
-                />
-              )}
-              <text x="785" y={y + 8} textAnchor="end" className="row-end">
-                {t?.actual_end_ms != null && start != null
-                  ? `${((end! - start) / pt.duration_ms) * 100 - 100 >= 0 ? "+" : ""}${(((end! - start) / pt.duration_ms) * 100 - 100).toFixed(1)}%`
-                  : pt.will_skip
-                    ? "跳过"
-                    : `W${(pt.worker ?? 0) + 1}`}
-              </text>
-              <title>{`${pt.id} 预计 ${predictedStart}–${predictedEnd} ms / 资源等待 ${pt.resource_wait_ms} ms / 浮动 ${pt.slack_ms} ms`}</title>
-            </g>
-          );
-        })}
-        {w.running && (
-          <>
-            <line
-              className="now-line"
-              x1={x(w.elapsed)}
-              x2={x(w.elapsed)}
-              y1="25"
-              y2="270"
-            />
-            <text x={x(w.elapsed) + 3} y="286" className="axis">
-              NOW
+            ) : (
+              <>
+                <rect className="est-bar" x={x(ps)} y={y + 7} width={Math.max(2, ((pe - ps) / max) * span)} height="9" />
+                {pt.slack_ms > 0 && (
+                  <line className="slack" x1={x(pe) + 2} x2={x(pe + pt.slack_ms)} y1={y + 11.5} y2={y + 11.5} />
+                )}
+              </>
+            )}
+            {actual != null && start != null && (
+              <rect
+                className={"act-bar " + (t?.status.toLowerCase() ?? "")}
+                x={x(start)}
+                y={y + 18}
+                width={Math.max(2, (actual / max) * span)}
+                height="5"
+              />
+            )}
+            <text
+              className={"row-end" + (delta != null && p.onTrace ? " num-link" : "")}
+              x="776"
+              y={y + 19}
+              textAnchor="end"
+              onClick={
+                delta != null && p.onTrace
+                  ? (e) => {
+                      e.stopPropagation();
+                      p.onTrace!("dev:" + pt.id);
+                    }
+                  : undefined
+              }
+            >
+              {delta != null
+                ? `${delta >= 0 ? "+" : ""}${delta.toFixed(1)}%`
+                : t?.status === "SKIPPED"
+                  ? "跳过"
+                  : t?.status === "FAILED"
+                    ? "失败"
+                    : pt.worker != null
+                      ? `W${pt.worker + 1}`
+                      : "—"}
             </text>
-          </>
-        )}
-      </svg>
-      <div className="chart-legend">
-        <span>
-          <i className="ghost" />
-          预估
-        </span>
-        <span>
-          <i className="solid" />
-          实际
-        </span>
-        <span>
-          <i className="hatch" />
-          资源等待
-        </span>
-        <span>
-          <i className="slack" />
-          浮动
-        </span>
-      </div>
-    </div>
+            <title>{`${pt.id} 预计 ${ms(ps)} → ${ms(pe)}；资源等待 ${ms(pt.resource_wait_ms)}；浮动 ${ms(pt.slack_ms)}`}</title>
+          </g>
+        );
+      })}
+      {plan && (
+        <g className="finish">
+          <line x1={x(plan.parallel_ms)} x2={x(plan.parallel_ms)} y1={top - 4} y2={height - 18} />
+          <text
+            x={x(plan.parallel_ms) + (run && actualRight ? -4 : 4)}
+            y={height - 6}
+            textAnchor={run && actualRight ? "end" : "start"}
+          >
+            预计 {number(plan.parallel_ms)}
+          </text>
+        </g>
+      )}
+      {run && (p.running || run.actual_ms > 0) && (
+        <g className={"now" + (p.running ? " live" : "")}>
+          <line
+            x1={x(p.running ? p.elapsed : run.actual_ms)}
+            x2={x(p.running ? p.elapsed : run.actual_ms)}
+            y1={top - 4}
+            y2={height - 18}
+          />
+          <text x={x(shown) + (actualRight ? 4 : -4)} y={height - 6} textAnchor={actualRight ? "start" : "end"}>
+            {p.running ? "NOW" : "实际"} {number(Math.round(p.running ? p.elapsed : run.actual_ms))}
+          </text>
+        </g>
+      )}
+    </svg>
   );
 }

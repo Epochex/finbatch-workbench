@@ -3,6 +3,8 @@ import { api, ApiError } from "./api";
 import { subscribeRun } from "./stream";
 import type { Dataset, HitPage, Plan, Report, Run, Task } from "./types";
 
+export const PAGE_SIZE = 8;
+
 export function useWorkbench() {
   const [tasks, setTasks] = useState<Task[]>([]),
     [defaults, setDefaults] = useState<Task[]>([]);
@@ -180,7 +182,7 @@ export function useWorkbench() {
       return;
     }
     const controller = new AbortController();
-    const params = new URLSearchParams({ page: String(page), page_size: "5" });
+    const params = new URLSearchParams({ page: String(page), page_size: String(PAGE_SIZE) });
     if (rule) params.set("rule", rule);
     if (level) params.set("level", level);
     api<HitPage>(

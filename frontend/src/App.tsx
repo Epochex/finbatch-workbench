@@ -1,456 +1,1187 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Graph, Timeline } from "./charts";
-import { label, money, ms, number, symbol } from "./lib";
-import { useWorkbench } from "./useWorkbench";
+import {
+  Barcode,
+  Button,
+  CountUp,
+  Icon,
+  PrimaryAction,
+  Ratio,
+  Section,
+  SegmentBar,
+  SelectBar,
+  ThemeSwitch,
+} from "./hud";
+import { label, money, ms, number } from "./lib";
+import { Num, PointerLayer, TraceCtx, TracePanel } from "./trace";
+import { PAGE_SIZE, useWorkbench } from "./useWorkbench";
 import type { Workbench } from "./useWorkbench";
+import type { Task } from "./types";
 
-function Heading({
-  index,
-  children,
-  aside,
+type Phase = "config" | "cycle" | "ready" | "run" | "done" | "history";
+
+const STEPS = ["配置", "预演", "执行", "结果"];
+const RULES: Record<string, string> = {
+  R1: "单笔 ≥ 50 万元",
+  R2: "高风险户单笔 ≥ 20 万元",
+  R3: "同户同日 ≥ 3 笔 4.5–5 万转账",
+  R4: "同户 10 分钟内 ≥ 8 笔",
+};
+const TXN: Record<string, string> = { BUY: "买入", SELL: "卖出", TRANSFER: "转账" };
+const CONNECTION: Record<string, string> = {
+  READY: "待命",
+  CONNECTING: "连接中",
+  "SSE LIVE": "实时推送",
+  RECONNECTING: "重连中",
+  POLLING: "轮询降级",
+  SNAPSHOT: "已同步",
+};
+const pad = (n: number) => String(n).padStart(2, "0");
+const reduceMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const scrollTo = (id: string) =>
+  document.getElementById(id)?.scrollIntoView({ behavior: reduceMotion() ? "auto" : "smooth", block: "start" });
+
+function descendants(tasks: Task[], id: string) {
+  const out = new Set<string>([id]);
+  for (let i = 0; i < tasks.length; i++)
+    for (const t of tasks) if (t.deps.some((d) => out.has(d))) out.add(t.id);
+  out.delete(id);
+  return [...out].sort();
+}
+
+function Chip({ children, tone = "" }: { children: ReactNode; tone?: string }) {
+  return <span className={"chip " + tone}>{children}</span>;
+}
+
+function Chain({ ids, joined = true }: { ids: string[]; joined?: boolean }) {
+  return (
+    <span className={"chain" + (joined ? "" : " set")}>
+      {ids.map((id, i) => (
+        <span key={id + i}>
+          {i > 0 && joined && <i aria-hidden="true">→</i>}
+          <b>{id}</b>
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/* ================= 顶栏 ================= */
+function TopBar({
+  w,
+  step,
+  dark,
+  setDark,
+  openHistory,
+  unread,
 }: {
-  index: string;
-  children: ReactNode;
-  aside?: ReactNode;
+  w: Workbench;
+  step: number;
+  dark: boolean;
+  setDark: (v: boolean) => void;
+  openHistory: () => void;
+  unread: boolean;
 }) {
   return (
-    <div className="panel-heading">
-      <h2>
-        <span>{index}</span>
-        {children}
-      </h2>
-      {aside}
+    <header className="topbar">
+      <div className="brand">
+        <b className="wordmark">FINBATCH</b>
+        <span className="brand-sub">
+          金融日终风控调度工作台
+          <Barcode />
+        </span>
+      </div>
+      <ol className="stepper" aria-label="操作进度">
+        {STEPS.map((s, i) => (
+          <li key={s} className={i === step ? "on" : i < step ? "past" : ""} aria-current={i === step ? "step" : undefined}>
+            <small>{pad(i + 1)}</small>
+            {s}
+          </li>
+        ))}
+      </ol>
+      <div className="top-right">
+        <span className={"link-state " + (w.running ? "live" : "")} title="执行进度推送通道">
+          <i aria-hidden="true" />
+          {CONNECTION[w.connection] ?? w.connection}
+        </span>
+        <ThemeSwitch dark={dark} onChange={setDark} />
+        <Button icon="history" keycap="H" signal={unread} aria-label={unread ? "运行档案（有新记录）" : "运行档案"} onClick={openHistory}>
+          运行档案
+        </Button>
+      </div>
+    </header>
+  );
+}
+
+/* ================= 引导条：告诉用户下一步做什么 ================= */
+function GuideBar({ phase, w }: { phase: Phase; w: Workbench }) {
+  const p = w.plan;
+  const done = w.run?.tasks.filter((t) => t.status !== "PENDING" && t.status !== "RUNNING").length ?? 0;
+  const ids = (status: string) =>
+    w.run?.tasks
+      .filter((t) => t.status === status)
+      .map((t) => t.id)
+      .join("、") ?? "";
+  const scanned = w.run?.tasks.find((t) => t.id === "T4")?.status === "SUCCESS";
+  const text: Record<Phase, ReactNode> = {
+    config: (
+      <>
+        参数已改动，排期需要重新计算。点击右下角 <b>调度评估</b>。
+      </>
+    ),
+    cycle: (
+      <>
+        依赖成环：<Chain ids={w.cycle} />。在拓扑图中选中红色节点，取消其中一条上游依赖。
+      </>
+    ),
+    ready: p?.impact.fail_task ? (
+      <>
+        故障预演就绪：{p.impact.fail_task} 失败后将跳过 {p.impact.skipped.join("、") || "无"}。点击 <b>启动执行</b> 验证熔断。
+      </>
+    ) : (
+      <>
+        预演完成：预计 <b><Num k="parallel">{ms(p?.parallel_ms ?? 0)}</Num></b> 完成 {w.tasks.length} 个任务。确认后点击 <b>启动执行</b>。
+      </>
+    ),
+    run: (
+      <>
+        批次执行中 · 已结束 {done}/{w.run?.tasks.length ?? 6} 个任务。节点状态与时间轴实时刷新。
+      </>
+    ),
+    done:
+      w.run?.status === "FAILED" ? (
+        <>
+          批次失败：{ids("FAILED")} 失败，{ids("SKIPPED") || "无任务"} 已熔断跳过，其余分支正常完成，实际 <b><Num k="actual">{ms(w.run.actual_ms)}</Num></b>。
+        </>
+      ) : (
+        <>
+          批次全部完成，实际 <b><Num k="actual">{ms(w.run?.actual_ms ?? 0)}</Num></b>。向下查看风控明细，或调整参数后重新评估。
+        </>
+      ),
+    history: (
+      <>
+        正在回看历史批次 <b>{w.run?.id}</b>，展示的是当时的配置与结果。修改任一参数将回到当前配置。
+      </>
+    ),
+  };
+  return (
+    <div className={"guide-bar " + phase} role="status" aria-live="polite">
+      <span className="guide-code">
+        NEXT<small>{phase === "cycle" ? "BLOCKED" : phase.toUpperCase()}</small>
+      </span>
+      <p>{text[phase]}</p>
+      {phase === "done" && scanned && (
+        <Button icon="down" onClick={() => scrollTo("results")}>
+          风控明细
+        </Button>
+      )}
+      {phase === "history" && (
+        <Button icon="reset" onClick={w.leaveHistory}>
+          返回当前配置
+        </Button>
+      )}
     </div>
   );
 }
-function Glyph() {
-  return (
-    <svg viewBox="0 0 44 44" aria-hidden="true">
-      <path d="M4 5h35v7H12v8h23v7H12v12H4z" fill="currentColor" />
-      <path d="M20 29h19v10H20z" fill="none" stroke="currentColor" />
-    </svg>
-  );
-}
 
-function Controls({ w }: { w: Workbench }) {
-  const [expanded, setExpanded] = useState("");
+/* ================= 左：批次参数 ================= */
+function Params({ w, onSelect }: { w: Workbench; onSelect: (id: string) => void }) {
+  const locked = w.running || !!w.busy;
+  // 回看历史时展示快照参数；任何改动都会退出历史并回到当前配置
+  const snap = w.historical && w.run ? w.run : null;
+  const size = snap ? snap.dataset.size : (w.dataset?.size ?? 3000);
+  const workers = snap ? snap.max_workers : w.workers;
+  const failure = snap ? (snap.fail_task_id ?? "") : w.failure;
+  const width = w.plan?.graph_width ?? 2;
+  const types = w.dataset?.transactions_by_type ?? {};
+  const total = Object.values(types).reduce((a, b) => a + b, 0) || 1;
   return (
-    <aside className="controls">
-      <div className="control-heading">
-        <span className="eyebrow">01 / CONFIGURATION</span>
-        <h2>
-          定义执行秩序<span>↘</span>
-        </h2>
-      </div>
-      <div className="control-section">
-        <div className="field-heading">
-          <label>最大并发数</label>
-          <b className="mono">{String(w.workers).padStart(2, "0")}</b>
+    <Section
+      code="01"
+      title="批次参数"
+      className="params"
+      menu={[
+        { label: "保存为默认配置", icon: "save", onSelect: () => void w.save(), disabled: locked || !!w.cycle.length },
+        { label: "恢复默认配置", icon: "reset", onSelect: w.resetConfig, disabled: locked },
+      ]}
+    >
+      <div className="field" data-src="dataset">
+        <div className="field-head">
+          <span>
+            <i className="field-tag">A</i>
+            交易数据
+          </span>
+          <small>{w.busy === "dataset" ? "重建中…" : `${w.dataset?.account_count ?? 300} 账户 · 种子 ${w.dataset?.seed ?? 42}`}</small>
         </div>
-        <div className="worker-choices" role="group" aria-label="最大并发数">
-          {[1, 2, 3, 4, 5, 6].map((n) => (
-            <button
-              key={n}
-              disabled={w.running}
-              aria-pressed={w.workers === n}
-              className={w.workers === n ? "selected" : ""}
-              onClick={() => {
-                w.setWorkers(n);
-                w.setHistorical(false);
-              }}
-            >
-              {n}
-            </button>
+        <SelectBar
+          label="交易数据量"
+          value={size}
+          disabled={locked}
+          onChange={(n) => void w.resetData(n)}
+          options={[1000, 3000, 5000].map((n) => ({ value: n, label: `${n / 1000}K 笔` }))}
+        />
+        <div className="mix" aria-label="交易类型构成">
+          {(["BUY", "SELL", "TRANSFER"] as const).map((k) => (
+            <span key={k} style={{ flex: types[k] ?? 1 }}>
+              <i />
+              {TXN[k]} {Math.round(((types[k] ?? 0) / total) * 100)}%
+            </span>
           ))}
         </div>
-        <p className="micro">
-          {w.plan
-            ? `图宽度 ${w.plan.graph_width} · ${w.workers > w.plan.graph_width ? "当前并发已覆盖最大反链" : "按依赖分配执行槽位"}`
-            : "选择可用执行槽位"}
+      </div>
+
+      <div className="field" data-src="workers">
+        <div className="field-head">
+          <span>
+            <i className="field-tag">B</i>
+            最大并发
+          </span>
+          <small>同时运行的任务槽位</small>
+        </div>
+        <SelectBar
+          label="最大并发数"
+          value={workers}
+          disabled={locked}
+          onChange={w.setWorkers}
+          options={[1, 2, 3, 4, 5, 6].map((n) => ({ value: n, label: n }))}
+        />
+        <p className="note">
+          {workers >= width
+            ? `依赖图最多 ${width} 个任务可同时就绪，并发超过 ${width} 不再缩短工期。`
+            : `低于图宽度 ${width}，部分就绪任务需排队等待槽位。`}
         </p>
       </div>
-      <div className="control-section">
-        <label className="field-label">
-          故障注入 <span>FAILURE TEST</span>
-        </label>
-        <div className="fault-choices" role="group" aria-label="故障注入">
-          {["", "T1", "T2", "T3", "T4", "T5", "T6"].map((id) => (
-            <button
-              key={id}
-              disabled={w.running}
-              aria-pressed={w.failure === id}
-              className={w.failure === id ? "selected" : ""}
-              onClick={() => {
-                w.setFailure(id);
-                w.setHistorical(false);
-              }}
-            >
-              {id || "无"}
-            </button>
-          ))}
+
+      <div className="field" data-src="failure">
+        <div className="field-head">
+          <span>
+            <i className="field-tag">C</i>
+            故障注入
+          </span>
+          <small>指定节点在 50% 进度失败</small>
         </div>
-        {w.failure && (
-          <p className="fault-note">× {w.failure} 将在 50% 进度时失败</p>
-        )}
+        <SelectBar
+          label="模拟失败节点"
+          value={failure}
+          disabled={locked}
+          onChange={w.setFailure}
+          options={["", "T1", "T2", "T3", "T4", "T5", "T6"].map((id) => ({ value: id, label: id || "无" }))}
+        />
       </div>
-      <div className="task-config-head">
-        <span>任务定义</span>
-        <span className="micro">耗时 / 依赖</span>
-      </div>
-      <div className="task-config">
-        {w.tasks.map((t) => (
-          <div className="task-editor" key={t.id}>
-            <div className="task-editor-top">
-              <b className="task-code">{t.id}</b>
-              <span>{t.name}</span>
-              <label className="duration">
-                <input
-                  aria-label={`${t.id} 预估耗时`}
-                  type="number"
-                  min="1"
-                  max="60000"
-                  disabled={w.running || t.duration_mode === "DYNAMIC"}
-                  value={
-                    t.duration_mode === "DYNAMIC"
-                      ? Math.ceil((w.dataset?.size ?? 3000) / 500) * 120
-                      : t.duration_ms
-                  }
-                  onChange={(e) =>
-                    w.edit(t.id, { duration_ms: Number(e.target.value) })
-                  }
-                />
-                <small>ms</small>
-              </label>
-            </div>
-            <button
-              className="dep-trigger"
-              disabled={w.running}
-              aria-expanded={expanded === t.id}
-              onClick={() => setExpanded(expanded === t.id ? "" : t.id)}
-            >
-              <span>
-                {t.duration_mode === "DYNAMIC" ? "动态 · " : ""}依赖{" "}
-                {t.deps.join(" + ") || "无"}
-              </span>
-              <span>{expanded === t.id ? "−" : "+"}</span>
-            </button>
-            {expanded === t.id && (
-              <div className="deps">
-                <span>选择上游任务</span>
-                {w.tasks
-                  .filter((p) => p.id !== t.id)
-                  .map((p) => (
-                    <label key={p.id}>
-                      <input
-                        type="checkbox"
-                        checked={t.deps.includes(p.id)}
-                        disabled={w.running}
-                        onChange={(e) =>
-                          w.edit(t.id, {
-                            deps: e.target.checked
-                              ? [...t.deps, p.id]
-                              : t.deps.filter((d) => d !== p.id),
-                          })
-                        }
-                      />
-                      <span>{p.id}</span>
-                    </label>
-                  ))}
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
-      <div className="control-buttons">
-        <button
-          className="secondary"
-          disabled={!!w.busy || w.running}
-          onClick={() => void w.evaluate()}
-        >
-          {w.busy === "evaluate" ? "计算中…" : "调度评估"} <span>↗</span>
-        </button>
-        <button
-          className="primary"
-          disabled={
-            w.dirty ||
-            !!w.busy ||
-            w.running ||
-            w.historical ||
-            !w.plan ||
-            !!w.cycle.length
-          }
-          onClick={() => void w.start()}
-        >
-          {w.running ? "执行中…" : "启动执行"}{" "}
-          <span>{w.running ? "◉" : "→"}</span>
-        </button>
-      </div>
-      <div className="config-actions">
-        <button
-          disabled={w.running || !!w.cycle.length || !!w.busy}
-          onClick={() => void w.save()}
-        >
-          保存配置
-        </button>
-        <button disabled={w.running || !!w.busy} onClick={w.resetConfig}>
-          恢复配置
-        </button>
-      </div>
-      <p
-        className={w.dirty ? "config-status dirty" : "config-status"}
-        role="status"
-      >
-        {w.dirty ? "◌ 配置已变更，请重新评估" : "✓ 当前配置已评估"}
-      </p>
-      <div className="dataset-panel">
-        <div className="field-heading">
-          <label>交易数据集</label>
-          <span className="mono">{number(w.dataset?.size ?? 0)}</span>
+
+      <div className="field grow">
+        <div className="field-head">
+          <span>
+            <i className="field-tag">D</i>
+            任务耗时
+          </span>
+          <small>预估 ms · 点击编号看依赖</small>
         </div>
-        <div className="dataset-choices">
-          {[1000, 3000, 5000].map((n) => (
-            <button
-              disabled={w.running || !!w.busy}
-              key={n}
-              className={w.dataset?.size === n ? "selected" : ""}
-              onClick={() => void w.resetData(n)}
-            >
-              {n / 1000}K
-            </button>
-          ))}
-        </div>
-        <p className="micro">300 个账户 / SEED {w.dataset?.seed ?? 42}</p>
-        <div className="type-bars">
-          {Object.entries(w.dataset?.transactions_by_type ?? {}).map(
-            ([type, n]) => (
-              <span
-                key={type}
-                title={`${type}: ${number(n)}`}
-                style={{ flex: n }}
-              />
-            ),
-          )}
-        </div>
-        <div className="micro spread">
-          <span>买入 · 卖出 · 转账</span>
-          <span>SQLite</span>
-        </div>
+        <ul className="task-list">
+          {w.viewTasks.map((t) => {
+            const dynamic = t.duration_mode === "DYNAMIC";
+            return (
+              <li key={t.id} data-src={"param:" + t.id}>
+                <button className="task-code" onClick={() => onSelect(t.id)} aria-label={`查看 ${t.id} 详情`}>
+                  {t.id}
+                </button>
+                <span className="task-name">{t.name}</span>
+                {dynamic ? (
+                  <span className="task-dyn">
+                    <Num k={"dur:" + t.id}>{number(Math.ceil(size / 500) * 120)}</Num>
+                    <small>动态</small>
+                  </span>
+                ) : (
+                  <input
+                    className="num-input"
+                    aria-label={`${t.id} 预估耗时（毫秒）`}
+                    type="number"
+                    min={1}
+                    max={60000}
+                    step={100}
+                    disabled={w.running}
+                    value={t.duration_ms}
+                    onChange={(e) => w.edit(t.id, { duration_ms: Number(e.target.value) })}
+                  />
+                )}
+              </li>
+            );
+          })}
+        </ul>
       </div>
-    </aside>
+    </Section>
   );
 }
 
-function Risk({ w }: { w: Workbench }) {
-  const t4 = w.run?.tasks.find((t) => t.id === "T4");
-  const successful = t4?.status === "SUCCESS";
-  const report = w.report;
-  const maximum = Math.max(1, ...Object.values(report?.by_rule ?? {}));
+/* ================= 中：指标 ================= */
+function Metrics({ w, phase }: { w: Workbench; phase: Phase }) {
+  const p = w.plan;
+  const scenario = !!p?.impact.fail_task;
+  const run = phase === "run" || phase === "done" || phase === "history" ? w.run : null;
+  const finished = run?.tasks.filter((t) => !["PENDING", "RUNNING"].includes(t.status)).length ?? 0;
+  const saved = p ? Math.round((1 - p.parallel_ms / p.serial_ms) * 100) : 0;
+  const actual = run ? (w.running ? w.elapsed : run.actual_ms) : 0;
+  const drift = run && !w.running && p ? (run.actual_ms / p.parallel_ms - 1) * 100 : null;
   return (
-    <section className="risk-section" id="risk">
-      <Heading index="03">
-        风控扫描结果
-        <aside className="panel-meta">
-          {w.run ? (
-            <>
-              <span className="mono">RUN / {w.run.id}</span>
-              <span className={"status-tag " + (t4?.status ?? "")}>
-                {symbol[t4?.status ?? "PENDING"]}{" "}
-                {label[t4?.status ?? "PENDING"]}
-              </span>
-            </>
+    <div className="metrics">
+      <div className="metric primary">
+        <span className="label">
+          {scenario ? "故障场景 · 预计终止" : "预计并行工期"} <small>/ 串行合计</small>
+        </span>
+        <Ratio
+          value={p ? <Num k="parallel"><CountUp value={p.parallel_ms} /></Num> : "—"}
+          total={p ? <Num k="serial">{number(p.serial_ms)}</Num> : "—"}
+          unit="ms"
+        />
+      </div>
+      <div className="metric">
+        <span className="label">{scenario ? "熔断跳过" : "并行节省"}</span>
+        {scenario ? (
+          <Ratio size="lg" value={<Num k="skipped"><CountUp value={p?.impact.skipped.length ?? 0} /></Num>} total={w.tasks.length} unit="任务" />
+        ) : (
+          <Ratio size="lg" value={p ? <Num k="saving"><CountUp value={saved} /></Num> : "—"} unit="%" />
+        )}
+        <SegmentBar
+          value={scenario ? (p?.impact.skipped.length ?? 0) : saved}
+          total={scenario ? w.tasks.length : 100}
+          segments={scenario ? w.tasks.length : 10}
+          tone={scenario ? "red" : "accent"}
+          label={scenario ? "跳过任务占比" : "节省比例"}
+        />
+        <small className="aux">加速比 {p ? <Num k="speedup">{p.speedup.toFixed(2)}×</Num> : "—"}</small>
+      </div>
+      <div className={"metric" + (w.running ? " live" : "")}>
+        <span className="label">{run ? (w.running ? "执行中 · 实测" : "实测耗时") : "执行进度"}</span>
+        {run ? (
+          <>
+            <Ratio size="lg" value={<Num k="actual">{number(Math.round(actual))}</Num>} unit="ms" />
+            <SegmentBar value={finished} total={run.tasks.length} tone={run.status === "FAILED" ? "red" : "ink"} label="已结束任务" />
+            <small className="aux">
+              <Num k="progress">{finished}/{run.tasks.length} 已结束</Num>
+              {drift != null && (
+                <>
+                  {" · 较预计 "}
+                  <Num k="drift">{`${drift >= 0 ? "+" : ""}${drift.toFixed(1)}%`}</Num>
+                </>
+              )}
+            </small>
+          </>
+        ) : (
+          <>
+            <Ratio size="lg" value="0" total={w.tasks.length || 6} />
+            <SegmentBar value={0} total={w.tasks.length || 6} label="已结束任务" />
+            <small className="aux">尚未执行</small>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ================= 右：节点下钻 / 批次洞察 ================= */
+type View = "overview" | "time" | "lineage" | "run" | "impact" | "output";
+const VIEW_NAME: Record<View, string> = {
+  overview: "概览",
+  time: "耗时拆解",
+  lineage: "依赖链路",
+  run: "执行记录",
+  impact: "故障推演",
+  output: "风控产出",
+};
+type Crumb = { id: string; view: View };
+
+function DrillRow({
+  code,
+  title,
+  summary,
+  onOpen,
+  onHover,
+  tone = "",
+}: {
+  code: string;
+  title: ReactNode;
+  summary?: ReactNode;
+  onOpen: () => void;
+  onHover?: (on: boolean) => void;
+  tone?: string;
+}) {
+  return (
+    <button
+      className={"drill-row " + tone}
+      onClick={onOpen}
+      onMouseEnter={() => onHover?.(true)}
+      onMouseLeave={() => onHover?.(false)}
+      onFocus={() => onHover?.(true)}
+      onBlur={() => onHover?.(false)}
+    >
+      <span className="drill-code">{code}</span>
+      <span className="drill-title">
+        {title}
+        {summary && <small>{summary}</small>}
+      </span>
+      <Icon name="right" size={16} />
+    </button>
+  );
+}
+
+function Inspector({
+  w,
+  id,
+  run,
+  onSelect,
+  onHover,
+}: {
+  w: Workbench;
+  id: string;
+  run: Workbench["run"];
+  onSelect: (id: string) => void;
+  onHover: (id: string) => void;
+}) {
+  const [view, setView] = useState<View>("overview");
+  const [trail, setTrail] = useState<Crumb[]>([]);
+  const nav = useRef<{ view: View; keep: boolean } | null>(null);
+  useEffect(() => {
+    const n = nav.current;
+    nav.current = null;
+    setView(n?.view ?? "overview");
+    if (!n?.keep) setTrail([]);
+  }, [id]);
+
+  const goNode = (nid: string) => {
+    if (nid === id) return setView("overview");
+    nav.current = { view: "overview", keep: true };
+    setTrail([...trail, { id, view }]);
+    onHover("");
+    onSelect(nid);
+  };
+  const restore = (i: number) => {
+    const c = trail[i];
+    nav.current = { view: c.view, keep: true };
+    setTrail(trail.slice(0, i));
+    if (c.id === id) setView(c.view);
+    else onSelect(c.id);
+  };
+  const back = () => {
+    if (view !== "overview") setView("overview");
+    else if (trail.length) restore(trail.length - 1);
+    else onSelect("");
+  };
+  // 下钻行被卸载时不会触发 mouseleave，切换层级或关闭时主动清掉拓扑高亮
+  useEffect(() => () => onHover(""), [id, view, onHover]);
+  const backRef = useRef(back);
+  backRef.current = back;
+  useEffect(() => {
+    if (!id) return;
+    const key = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (e.key === "Backspace" && tag !== "INPUT" && tag !== "TEXTAREA") {
+        e.preventDefault();
+        backRef.current();
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [id]);
+
+  const t = w.viewTasks.find((x) => x.id === id);
+  if (!t) return <Insights w={w} />;
+
+  const p = w.plan;
+  const pmap = new Map((p?.tasks ?? []).map((x) => [x.id, x]));
+  const tmap = new Map(w.viewTasks.map((x) => [x.id, x]));
+  const pt = pmap.get(id);
+  const rt = run?.tasks.find((x) => x.id === id);
+  const status = rt?.status ?? "PENDING";
+  const down = descendants(w.viewTasks, id);
+  const children = w.viewTasks.filter((x) => x.deps.includes(id));
+  const actual =
+    rt?.actual_start_ms != null ? (rt.actual_end_ms ?? w.elapsed) - rt.actual_start_ms : null;
+  const editable = !w.running;
+  const dynamic = t.duration_mode === "DYNAMIC";
+  const failure = w.historical ? (run?.fail_task_id ?? "") : w.failure;
+  const est = pt?.duration_ms ?? t.duration_ms;
+  const cyc = w.cycle.length > 0;
+
+  /* 决定开工时刻的上游（最晚结束者） */
+  const binding = (task: Task) =>
+    task.deps.reduce<string>((best, d) => {
+      const e = pmap.get(d)?.end_ms ?? -1;
+      return e > (pmap.get(best)?.end_ms ?? -1) ? d : best;
+    }, "");
+  const bind = cyc ? "" : binding(t);
+  const depReady = bind ? (pmap.get(bind)?.end_ms ?? 0) : 0;
+  const constraint: string[] = [];
+  if (!cyc) {
+    let cur: Task | undefined = t;
+    while (cur) {
+      constraint.unshift(cur.id);
+      const b = binding(cur);
+      cur = b ? tmap.get(b) : undefined;
+    }
+  }
+  const t4ok = id === "T4" && rt?.status === "SUCCESS" && !!w.report;
+  const hover = (nid: string) => (on: boolean) => onHover(on ? nid : "");
+
+  const crumbs = (
+    <nav className="crumbs" aria-label="下钻路径">
+      <button className="crumb-back" aria-label="返回上一层" onClick={back}>
+        <Icon name="left" size={14} />
+      </button>
+      {trail.map((c, i) => (
+        <span key={i}>
+          <button onClick={() => restore(i)}>
+            {c.id}
+            {c.view !== "overview" && <em>{VIEW_NAME[c.view]}</em>}
+          </button>
+          <i aria-hidden="true">/</i>
+        </span>
+      ))}
+      <span>
+        {view === "overview" ? (
+          <b>{id}</b>
+        ) : (
+          <>
+            <button onClick={() => setView("overview")}>{id}</button>
+            <i aria-hidden="true">/</i>
+            <b>{VIEW_NAME[view]}</b>
+          </>
+        )}
+      </span>
+    </nav>
+  );
+
+  let body: ReactNode;
+  if (view === "time") {
+    const span = Math.max(1, p?.parallel_ms ?? 1);
+    const pct = (v: number) => `${(Math.max(0, v) / span) * 100}%`;
+    const start = pt?.start_ms;
+    const end = pt?.end_ms;
+    body =
+      !pt || start == null || end == null ? (
+        <p className="insp-note">{pt?.will_skip ? "按当前故障设置，此节点预计被跳过，不会占用时间。" : "评估后才能拆解耗时。"}</p>
+      ) : (
+        <>
+          <div className="time-strip" aria-label="从批次开始到本任务结束的时间构成">
+            <i className="ts-dep" style={{ width: pct(depReady) }} />
+            <i className="ts-wait" style={{ width: pct(start - depReady) }} />
+            <i className={"ts-run" + (pt.is_critical ? " critical" : "")} style={{ width: pct(end - start) }} />
+            <i className="ts-slack" style={{ width: pct(pt.slack_ms) }} />
+          </div>
+          <div className="time-scale">
+            <span>0</span>
+            <span>{ms(span)}</span>
+          </div>
+          <dl className="breakdown">
+            <div>
+              <dt>
+                <i className="ts-dep" />
+                等待上游
+              </dt>
+              <dd>{bind ? <Num k={"end:" + bind}>{ms(depReady)}</Num> : ms(depReady)}</dd>
+              <p>{bind ? <>由 <button className="inline-node" onClick={() => goNode(bind)}>{bind}</button> 最晚结束决定</> : "无上游，批次开始即可就绪"}</p>
+            </div>
+            <div>
+              <dt>
+                <i className="ts-wait" />
+                等待槽位
+              </dt>
+              <dd><Num k={"wait:" + id}>{ms(pt.resource_wait_ms)}</Num></dd>
+              <p>{pt.resource_wait_ms > 0 ? `上游已完成，但 ${w.workers} 个槽位都被占用` : "就绪即开工，没有排队"}</p>
+            </div>
+            <div>
+              <dt>
+                <i className="ts-run" />
+                执行
+              </dt>
+              <dd><Num k={"dur:" + id}>{ms(est)}</Num></dd>
+              <p>{dynamic ? `动态估算：${number(pt.estimate.rows)} 笔 ÷ 500 每批 × 120 ms` : "固定耗时，取配置值"}</p>
+            </div>
+            <div>
+              <dt>
+                <i className="ts-slack" />
+                浮动
+              </dt>
+              <dd><Num k={"slack:" + id}>{ms(pt.slack_ms)}</Num></dd>
+              <p>
+                {pt.slack_ms > 0
+                  ? `最多可推迟 ${ms(pt.slack_ms)} 而不影响整批完成`
+                  : "零浮动：此任务每慢 1 ms，整批就晚 1 ms"}
+              </p>
+            </div>
+          </dl>
+          <dl className="insp-grid four">
+            <div>
+              <dt>最早开始</dt>
+              <dd><Num k={"es:" + id}>{number(pt.es)}</Num></dd>
+            </div>
+            <div>
+              <dt>最早结束</dt>
+              <dd><Num k={"ef:" + id}>{number(pt.ef)}</Num></dd>
+            </div>
+            <div>
+              <dt>最晚开始</dt>
+              <dd><Num k={"ls:" + id}>{number(pt.ls)}</Num></dd>
+            </div>
+            <div>
+              <dt>最晚结束</dt>
+              <dd><Num k={"lf:" + id}>{number(pt.lf)}</Num></dd>
+            </div>
+          </dl>
+          <p className="insp-note">单位 ms。最早时间按依赖正推，最晚时间从批次终点反推，二者之差即浮动。</p>
+        </>
+      );
+  } else if (view === "lineage") {
+    body = (
+      <>
+        {constraint.length > 1 && (
+          <div className="insp-block">
+            <span className="insp-label">制约链 · 逐级追溯最晚结束的上游</span>
+            <Chain ids={constraint} />
+          </div>
+        )}
+        <div className="insp-block">
+          <span className="insp-label">上游 · {t.deps.length} 个</span>
+          {t.deps.length ? (
+            <div className="drill-list">
+              {[...t.deps].sort().map((d) => (
+                <DrillRow
+                  key={d}
+                  code={d}
+                  title={tmap.get(d)?.name}
+                  summary={
+                    <>
+                      {cyc ? "依赖成环，暂无排程" : `预计 ${pmap.get(d)?.end_ms != null ? `${number(pmap.get(d)!.end_ms!)} ms` : "—"} 结束`}
+                      {d === bind && <b className="drill-flag">决定开工</b>}
+                    </>
+                  }
+                  onOpen={() => goNode(d)}
+                  onHover={hover(d)}
+                />
+              ))}
+            </div>
           ) : (
-            <span>等待执行 T4</span>
+            <p className="insp-note">起始任务，没有上游。</p>
           )}
-        </aside>
-      </Heading>
-      <div className="risk-content">
-        <div className="risk-summary">
-          <div className="risk-head-number">
-            <span className="micro">命中交易 / HITS</span>
-            <strong>
-              {successful ? number(report?.hit_count ?? 0) : "—"}
-              <small>笔</small>
-            </strong>
+        </div>
+        <div className="insp-block">
+          <span className="insp-label">下游 · {children.length} 个直接依赖本任务</span>
+          {children.length ? (
+            <div className="drill-list">
+              {children.map((c) => (
+                <DrillRow
+                  key={c.id}
+                  code={c.id}
+                  title={c.name}
+                  summary={cyc ? "依赖成环，暂无排程" : binding(c) === id ? <b className="drill-flag">本任务决定其开工</b> : "另有更晚的上游"}
+                  onOpen={() => goNode(c.id)}
+                  onHover={hover(c.id)}
+                />
+              ))}
+            </div>
+          ) : (
+            <p className="insp-note">末端任务，没有下游。</p>
+          )}
+        </div>
+        <div className="insp-block">
+          <span className="insp-label">编辑上游依赖 · 点选切换</span>
+          <div className="dep-toggles" role="group" aria-label={`${t.id} 的上游依赖`}>
+            {w.viewTasks
+              .filter((x) => x.id !== id)
+              .map((x) => {
+                const on = t.deps.includes(x.id);
+                return (
+                  <button
+                    key={x.id}
+                    aria-pressed={on}
+                    className={on ? "on" : ""}
+                    disabled={!editable}
+                    onClick={() =>
+                      w.edit(id, { deps: on ? t.deps.filter((d) => d !== x.id) : [...t.deps, x.id] })
+                    }
+                  >
+                    {x.id}
+                  </button>
+                );
+              })}
           </div>
-          <div className="risk-substats">
-            <span>
-              已扫描 <b>{successful ? number(report?.scanned ?? 0) : "—"}</b>
-            </span>
-            <span>
-              风险金额{" "}
-              <b>{successful ? money(report?.risk_amount_cents ?? 0) : "—"}</b>
-            </span>
+        </div>
+      </>
+    );
+  } else if (view === "run") {
+    const dev = actual != null && rt?.status === "SUCCESS" ? ((actual - est) / est) * 100 : null;
+    body = !rt ? (
+      <p className="insp-note">尚未执行。启动后这里实时显示开工时刻、槽位、批次进度与产出。</p>
+    ) : (
+      <>
+        <dl className="insp-grid">
+          <div>
+            <dt>开始</dt>
+            <dd>{rt.actual_start_ms != null ? number(Math.round(rt.actual_start_ms)) : "—"}</dd>
           </div>
-          <div className="rule-distribution">
-            {["R1", "R2", "R3", "R4"].map((id, i) => (
-              <button
-                key={id}
-                className={w.rule === id ? "active" : ""}
-                disabled={!successful}
-                aria-pressed={w.rule === id}
-                onClick={() => {
-                  w.setRule(w.rule === id ? "" : id);
+          <div>
+            <dt>结束</dt>
+            <dd>{rt.actual_end_ms != null ? number(Math.round(rt.actual_end_ms)) : "—"}</dd>
+          </div>
+          <div>
+            <dt>槽位</dt>
+            <dd>{rt.worker != null ? `W${rt.worker + 1}` : "—"}</dd>
+          </div>
+          <div>
+            <dt>实际耗时</dt>
+            <dd>{actual != null ? <Num k={"act:" + id}>{ms(actual)}</Num> : "—"}</dd>
+          </div>
+          <div>
+            <dt>预估</dt>
+            <dd><Num k={"dur:" + id}>{ms(est)}</Num></dd>
+          </div>
+          <div>
+            <dt>偏差</dt>
+            <dd className={dev != null && Math.abs(dev) > 10 ? "warn" : ""}>
+              {dev != null ? <Num k={"dev:" + id}>{`${dev > 0 ? "+" : ""}${dev.toFixed(1)}%`}</Num> : "—"}
+            </dd>
+          </div>
+        </dl>
+        {rt.total_batches > 0 && (
+          <div className="insp-block">
+            <span className="insp-label">
+              批次进度 · {rt.progress}/{rt.total_batches}
+            </span>
+            <SegmentBar value={rt.progress} total={rt.total_batches} segments={Math.min(24, rt.total_batches)} tone={rt.status === "FAILED" ? "red" : "accent"} label="批次进度" />
+          </div>
+        )}
+        {rt.result && (
+          <div className="insp-block">
+            <span className="insp-label">产出</span>
+            <p className="impact">
+              {rt.result.scanned != null && <>扫描 {number(rt.result.scanned)} 笔，</>}
+              {rt.result.hit_count != null && <>命中 {number(rt.result.hit_count)} 笔。</>}
+              {rt.result.message}
+            </p>
+          </div>
+        )}
+        {rt.error && <p className="insp-note error">{rt.error}</p>}
+        {rt.status === "SKIPPED" && failure && (
+          <p className="insp-note">
+            上游 <button className="inline-node" onClick={() => goNode(failure)}>{failure}</button> 失败，本任务被熔断跳过。
+          </p>
+        )}
+      </>
+    );
+  } else if (view === "impact") {
+    const unaffected = w.viewTasks.map((x) => x.id).filter((x) => x !== id && !down.includes(x));
+    body = (
+      <>
+        <div className="insp-block">
+          <span className="insp-label">若 {id} 失败 · 将跳过 {down.length} 个</span>
+          {down.length ? (
+            <div className="drill-list">
+              {down.map((d) => (
+                <DrillRow key={d} code={d} title={tmap.get(d)?.name} tone="red" onOpen={() => goNode(d)} onHover={hover(d)} />
+              ))}
+            </div>
+          ) : (
+            <p className="insp-note">没有下游任务，失败只影响自身。</p>
+          )}
+        </div>
+        <div className="insp-block">
+          <span className="insp-label">不受影响 · 继续执行</span>
+          {unaffected.length ? <Chain ids={unaffected} joined={false} /> : <p className="insp-note">无</p>}
+        </div>
+        <Button
+          icon="fault"
+          className={failure === id ? "on" : ""}
+          disabled={!editable}
+          onClick={() => w.setFailure(failure === id ? "" : id)}
+        >
+          {failure === id ? "取消故障注入" : "在此节点注入故障"}
+        </Button>
+      </>
+    );
+  } else if (view === "output" && t4ok && w.report) {
+    const r = w.report;
+    body = (
+      <>
+        <Ratio size="lg" value={number(r.hit_transactions)} total={number(r.scanned)} unit="笔命中" />
+        <div className="insp-block">
+          <span className="insp-label">按规则下钻到交易明细</span>
+          <div className="drill-list">
+            {r.rules.map((rule) => (
+              <DrillRow
+                key={rule.rule}
+                code={rule.rule}
+                title={rule.name}
+                tone={rule.severity === "HIGH" ? "red" : ""}
+                summary={
+                  <>
+                    {RULES[rule.rule]} · <b>{rule.count}</b> 笔
+                  </>
+                }
+                onOpen={() => {
+                  w.setRule(rule.rule);
                   w.setPage(1);
+                  scrollTo("results");
                 }}
-              >
-                <span>
-                  <b>{id}</b>
-                  {["单笔大额", "高风险账户", "拆分转账", "高频异动"][i]}
-                </span>
-                <i>
-                  <em
-                    style={{
-                      width: `${((report?.by_rule[id] ?? 0) / maximum) * 100}%`,
-                    }}
-                  />
-                </i>
-                <strong>{successful ? (report?.by_rule[id] ?? 0) : "—"}</strong>
-              </button>
+              />
             ))}
           </div>
         </div>
-        <div className="risk-details">
-          <div className="risk-toolbar">
-            <div className="filters" role="group" aria-label="风险等级筛选">
-              {[
-                ["", "全部等级"],
-                ["HIGH", "高风险"],
-                ["MEDIUM", "中风险"],
-              ].map(([v, l]) => (
+      </>
+    );
+  } else {
+    const dev = actual != null && rt?.status === "SUCCESS" ? ((actual - est) / est) * 100 : null;
+    body = (
+      <>
+        <dl className="insp-grid">
+          <div>
+            <dt>预估耗时</dt>
+            <dd><Num k={"dur:" + id}>{ms(est)}</Num></dd>
+          </div>
+          <div>
+            <dt>实际耗时</dt>
+            <dd>
+              {actual != null ? <Num k={"act:" + id}>{ms(actual)}</Num> : "—"}
+              {dev != null && <small className={Math.abs(dev) > 10 ? "warn" : ""}>{`${dev > 0 ? "+" : ""}${dev.toFixed(0)}%`}</small>}
+            </dd>
+          </div>
+          <div>
+            <dt>浮动</dt>
+            <dd>{pt ? <Num k={"slack:" + id}>{ms(pt.slack_ms)}</Num> : "—"}</dd>
+          </div>
+        </dl>
+        <div className="drill-list main">
+          <DrillRow
+            code="01"
+            title="耗时拆解"
+            summary={
+              pt?.start_ms != null
+                ? `等上游 ${ms(depReady)} · 等槽位 ${ms(pt.resource_wait_ms)} · 执行 ${ms(est)}`
+                : cyc
+                  ? "依赖成环，无法排程"
+                  : "预计跳过"
+            }
+            onOpen={() => setView("time")}
+          />
+          <DrillRow
+            code="02"
+            title="依赖链路"
+            summary={`上游 ${t.deps.length} · 下游 ${children.length}${bind ? ` · 开工取决于 ${bind}` : ""}`}
+            onOpen={() => setView("lineage")}
+          />
+          <DrillRow
+            code="03"
+            title="执行记录"
+            summary={
+              rt
+                ? `${label[rt.status]}${rt.worker != null ? ` · 槽位 W${rt.worker + 1}` : ""}${rt.total_batches ? ` · 批次 ${rt.progress}/${rt.total_batches}` : ""}`
+                : "尚未执行"
+            }
+            tone={rt?.status === "FAILED" ? "red" : ""}
+            onOpen={() => setView("run")}
+          />
+          <DrillRow
+            code="04"
+            title="故障推演"
+            summary={down.length ? `失败将跳过 ${down.join("、")}` : "失败不影响其他任务"}
+            onOpen={() => setView("impact")}
+          />
+          {t4ok && w.report && (
+            <DrillRow
+              code="05"
+              title="风控产出"
+              summary={`${number(w.report.hit_transactions)} 笔命中 · ${w.report.rules.length} 条规则`}
+              tone="accent"
+              onOpen={() => setView("output")}
+            />
+          )}
+        </div>
+      </>
+    );
+  }
+
+  return (
+    <Section
+      code="节点"
+      className="inspector"
+      title={
+        <>
+          <b className="insp-id">{t.id}</b>
+          {t.name}
+        </>
+      }
+      aside={
+        <button className="icon-btn" aria-label="关闭节点详情" onClick={() => onSelect("")}>
+          <Icon name="close" size={16} />
+        </button>
+      }
+    >
+      {crumbs}
+      <div className="insp-state">
+        <span className={"state-tag " + status.toLowerCase()}>{label[status]}</span>
+        {pt?.is_critical && !cyc && <Chip tone="accent">关键路径</Chip>}
+        {pt?.will_skip && <Chip tone="red">预计跳过</Chip>}
+        {failure === id && <Chip tone="signal">注入故障</Chip>}
+      </div>
+      <div className="drill-body" key={id + view}>
+        {body}
+      </div>
+    </Section>
+  );
+}
+
+function Insights({ w }: { w: Workbench }) {
+  const p = w.plan;
+  const wait = p?.tasks.reduce((a, t) => a + t.resource_wait_ms, 0) ?? 0;
+  return (
+    <Section code="洞察" className="inspector" title="瓶颈在哪里">
+      {w.cycle.length ? (
+        <div className="insight warn">
+          <span className="insp-label">依赖成环 · 无法排程</span>
+          <Chain ids={w.cycle} />
+          <p>在拓扑图中点击环上任一节点，取消一条上游依赖后重新评估。</p>
+        </div>
+      ) : p ? (
+        <>
+          <div className="insight">
+            <span className="insp-label">关键路径 · 决定最早完成时间</span>
+            <Chain ids={p.critical_path} />
+            <p>
+              依赖下界 <b><Num k="lower">{ms(p.dependency_ms)}</Num></b>。缩短这条链上的任务，才能让整批更早结束。
+            </p>
+          </div>
+          <div className="insight">
+            <span className="insp-label">并发是否够用</span>
+            {wait > 0 ? (
+              <p>
+                共有 <b>{ms(wait)}</b> 资源等待：上游已完成，但没有空闲槽位。提高最大并发可缩短工期。
+              </p>
+            ) : (
+              <p>
+                没有资源等待，工期已达到依赖下界。继续增加并发不会更快。
+              </p>
+            )}
+          </div>
+          {p.impact.fail_task && (
+            <div className="insight warn">
+              <span className="insp-label">故障影响 · {p.impact.fail_task}</span>
+              <p>
+                跳过 {p.impact.skipped.join("、") || "无"}；{p.impact.unaffected.join("、") || "无"} 不受影响，继续执行。
+              </p>
+            </div>
+          )}
+        </>
+      ) : (
+        <p className="insp-note">正在计算排期…</p>
+      )}
+      <p className="insp-hint">
+        <Icon name="target" size={14} />
+        点击拓扑节点，逐层下钻：耗时构成、依赖链路、执行记录、故障影响。
+      </p>
+    </Section>
+  );
+}
+
+/* ================= 右：风控摘要 ================= */
+function RiskBrief({ w, visible }: { w: Workbench; visible: boolean }) {
+  const t4 = visible ? w.run?.tasks.find((t) => t.id === "T4") : undefined;
+  const r = visible && t4?.status === "SUCCESS" ? w.report : null;
+  return (
+    <Section code="04" title="风控摘要" className="brief">
+      {r ? (
+        <div className="brief-body">
+          <Ratio size="lg" value={<Num k="hits"><CountUp value={r.hit_count} /></Num>} total={number(r.scanned)} unit="笔命中" />
+          <div className="brief-row">
+            <span>
+              高风险 <b><Num k="sev:HIGH">{r.by_severity.HIGH ?? 0}</Num></b>
+            </span>
+            <SegmentBar value={r.by_severity.HIGH ?? 0} total={r.hit_count || 1} segments={10} tone="red" label="高风险占比" />
+            <span>
+              中风险 <b><Num k="sev:MEDIUM">{r.by_severity.MEDIUM ?? 0}</Num></b>
+            </span>
+          </div>
+          <button className="text-link" onClick={() => scrollTo("results")}>
+            查看 {r.hit_transactions} 笔明细与命中原因 <Icon name="down" size={14} />
+          </button>
+        </div>
+      ) : (
+        <div className="brief-empty">
+          {t4?.status === "RUNNING" ? (
+            <>
+              <span>正在扫描 {number(w.dataset?.size ?? 0)} 笔流水</span>
+              <SegmentBar value={t4.progress} total={t4.total_batches} tone="accent" label="T4 扫描批次" />
+            </>
+          ) : t4?.status === "SKIPPED" ? (
+            <span>上游失败，T4 风控扫描已跳过，未产生结果。</span>
+          ) : t4?.status === "FAILED" ? (
+            <span>T4 扫描失败，结果未提交。</span>
+          ) : (
+            <span>执行完成后，T4 扫描出的命中交易会在这里汇总。</span>
+          )}
+        </div>
+      )}
+    </Section>
+  );
+}
+
+/* ================= 底部：风控明细 ================= */
+function Results({ w, visible }: { w: Workbench; visible: boolean }) {
+  const t4 = visible ? w.run?.tasks.find((t) => t.id === "T4") : undefined;
+  const ok = t4?.status === "SUCCESS";
+  const r = ok ? w.report : null;
+  const hits = ok ? w.hits : null;
+  const max = Math.max(1, ...Object.values(r?.by_rule ?? {}));
+  const pages = Math.max(1, Math.ceil((hits?.total ?? 0) / PAGE_SIZE));
+  return (
+    <Section
+      id="results"
+      code="04"
+      title="风控扫描结果"
+      className="results"
+      aside={visible && w.run ? <span className="mono dim">RUN {w.run.id}</span> : undefined}
+    >
+      {!r ? (
+        <div className="results-empty">
+          <span className="hazard" aria-hidden="true" />
+          <p>
+            {t4?.status === "SKIPPED"
+              ? "本批次 T4 因上游失败被跳过，没有风控结果。"
+              : t4?.status === "FAILED"
+                ? "本批次 T4 执行失败，命中记录未提交。"
+                : "完成一次执行后，这里展示 T4 对流水运行四条规则的命中统计与交易明细。"}
+          </p>
+        </div>
+      ) : (
+        <div className="results-grid">
+          <div className="results-side">
+            <div className="stat-row">
+              <div>
+                <span className="label">命中交易</span>
+                <Ratio size="lg" value={<Num k="hits">{number(r.hit_transactions)}</Num>} total={number(r.scanned)} unit="笔" />
+              </div>
+              <div>
+                <span className="label">涉及账户</span>
+                <Ratio size="md" value={<Num k="accounts">{number(r.affected_accounts)}</Num>} unit="个" />
+              </div>
+            </div>
+            <div className="stat-money">
+              <span className="label">命中金额合计</span>
+              <b><Num k="amount">{money(r.risk_amount_cents)}</Num></b>
+              <small>命中交易金额之和，不代表已发生损失</small>
+            </div>
+            <span className="label">按规则筛选 · 一笔可命中多条</span>
+            <div className="rule-list" role="group" aria-label="按规则筛选">
+              {r.rules.map((rule) => (
                 <button
-                  key={v}
-                  disabled={!successful}
-                  className={w.level === v ? "active" : ""}
-                  aria-pressed={w.level === v}
+                  key={rule.rule}
+                  data-src={"rule:" + rule.rule}
+                  aria-pressed={w.rule === rule.rule}
+                  className={w.rule === rule.rule ? "on" : ""}
                   onClick={() => {
-                    w.setLevel(v);
+                    w.setRule(w.rule === rule.rule ? "" : rule.rule);
                     w.setPage(1);
                   }}
                 >
-                  {l}
+                  <span className="rule-id">{rule.rule}</span>
+                  <span className="rule-name">
+                    {rule.name}
+                    <small>{RULES[rule.rule]}</small>
+                  </span>
+                  <SegmentBar value={rule.count} total={max} segments={8} tone={rule.severity === "HIGH" ? "red" : "ink"} />
+                  <b>{rule.count}</b>
                 </button>
               ))}
+            </div>
+          </div>
+          <div className="results-table">
+            <div className="table-tools">
+              <SelectBar
+                label="风险等级"
+                value={w.level}
+                onChange={(v) => {
+                  w.setLevel(v);
+                  w.setPage(1);
+                }}
+                options={[
+                  { value: "", label: "全部等级" },
+                  { value: "HIGH", label: "高风险" },
+                  { value: "MEDIUM", label: "中风险" },
+                ]}
+              />
               {w.rule && (
-                <button
+                <Button
+                  icon="close"
                   onClick={() => {
                     w.setRule("");
                     w.setPage(1);
                   }}
                 >
-                  {w.rule} ×
-                </button>
+                  规则 {w.rule}
+                </Button>
               )}
+              <span className="count">
+                <b>{number(hits?.total ?? 0)}</b> 条
+              </span>
             </div>
-            <span className="micro mono">
-              {number(w.hits?.total ?? 0)} RECORDS
-            </span>
-          </div>
-          {successful ? (
-            <>
-              <div className="table-scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>流水号 / 账户</th>
-                      <th>类型</th>
-                      <th className="numeric">金额（CNY）</th>
-                      <th>风险</th>
-                      <th>规则</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {w.hits?.items.map((h) => (
-                      <tr key={h.txn_id}>
-                        <td>
-                          <span className="txn mono">{h.txn_id}</span>
-                          <small className="account mono">{h.account_id}</small>
-                        </td>
-                        <td>
-                          {
-                            { BUY: "买入", SELL: "卖出", TRANSFER: "转账" }[
-                              h.txn_type
-                            ]
-                          }
-                        </td>
-                        <td className="numeric mono">
-                          {money(h.amount_cents)}
-                        </td>
-                        <td>
-                          <span className={"risk-level " + h.severity}>
-                            {h.severity === "HIGH" ? "高风险" : "中风险"}
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>流水号</th>
+                    <th data-src="col:account">账户</th>
+                    <th>类型</th>
+                    <th>交易时间</th>
+                    <th className="num" data-src="col:amount">金额 CNY</th>
+                    <th>等级</th>
+                    <th className="num">分数</th>
+                    <th>命中规则</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {hits?.items.map((h) => (
+                    <tr key={h.txn_id}>
+                      <td className="mono">{h.txn_id}</td>
+                      <td className="mono">
+                        {h.account_id}
+                        {h.risk_level === "HIGH" && <small className="acct-flag">高风险户</small>}
+                      </td>
+                      <td>{TXN[h.txn_type]}</td>
+                      <td className="mono">
+                        {new Date(h.trade_time).toLocaleTimeString("zh-CN", {
+                          timeZone: "Asia/Shanghai",
+                          hour12: false,
+                        })}
+                      </td>
+                      <td className="num">{money(h.amount_cents)}</td>
+                      <td>
+                        <span className={"sev " + h.severity}>{h.severity === "HIGH" ? "高" : "中"}</span>
+                      </td>
+                      <td className="num">{h.score}</td>
+                      <td>
+                        {h.rules.map((x) => (
+                          <span className="rule-tag" key={x} title={RULES[x]}>
+                            {x}
                           </span>
-                        </td>
-                        <td>
-                          {h.rules.map((r) => (
-                            <span key={r} className="rule-chip">
-                              {r}
-                            </span>
-                          ))}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                {w.hits?.total === 0 && (
-                  <div className="no-matches">当前筛选无命中交易</div>
-                )}
-              </div>
-              <div className="pagination">
-                <span className="micro">规则分别计数 · 交易去重展示</span>
-                <div>
-                  <button
-                    aria-label="上一页"
-                    disabled={w.page <= 1}
-                    onClick={() => w.setPage(w.page - 1)}
-                  >
-                    ←
-                  </button>
-                  <span className="mono">
-                    {w.page} /{" "}
-                    {Math.max(1, Math.ceil((w.hits?.total ?? 0) / 5))}
-                  </span>
-                  <button
-                    aria-label="下一页"
-                    disabled={w.page * 5 >= (w.hits?.total ?? 0)}
-                    onClick={() => w.setPage(w.page + 1)}
-                  >
-                    →
-                  </button>
-                </div>
-              </div>
-            </>
-          ) : (
-            <div className="risk-empty">
-              <svg viewBox="0 0 100 70" aria-hidden="true">
-                <path
-                  d="M5 60 50 5l45 55ZM5 60 70 40 50 5 35 45 95 60M35 45 70 40"
-                  fill="none"
-                  stroke="currentColor"
-                />
-              </svg>
-              <div>
-                <strong>
-                  {t4?.status === "RUNNING"
-                    ? `正在扫描 · ${t4.progress}/${t4.total_batches} 批`
-                    : t4?.status === "FAILED"
-                      ? "扫描中断，结果未提交"
-                      : t4?.status === "SKIPPED"
-                        ? "上游失败，扫描已跳过"
-                        : "将数据转化为风险证据"}
-                </strong>
-                <p>
-                  {t4?.error ?? "启动执行后，在此查看规则命中与异常交易明细。"}
-                </p>
-              </div>
+                        ))}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {hits?.total === 0 && <p className="no-rows">当前筛选下没有命中交易</p>}
             </div>
-          )}
+            <div className="pager">
+              <Button icon="left" aria-label="上一页" disabled={w.page <= 1} onClick={() => w.setPage(w.page - 1)} />
+              <Ratio size="md" value={w.page} total={pages} />
+              <Button icon="right" aria-label="下一页" disabled={w.page >= pages} onClick={() => w.setPage(w.page + 1)} />
+            </div>
+          </div>
         </div>
-      </div>
-    </section>
+      )}
+    </Section>
   );
 }
 
+/* ================= 运行档案抽屉 ================= */
 function History({ w, close }: { w: Workbench; close: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -458,21 +1189,17 @@ function History({ w, close }: { w: Workbench; close: () => void }) {
     ref.current?.querySelector<HTMLButtonElement>("button")?.focus();
     const handler = (e: KeyboardEvent) => {
       if (e.key === "Escape") close();
-      if (e.key === "Tab") {
-        const nodes = ref.current?.querySelectorAll<HTMLButtonElement>(
-          "button:not(:disabled)",
-        );
-        if (!nodes?.length) return;
-        const first = nodes[0],
-          last = nodes[nodes.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        }
-        if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
+      if (e.key !== "Tab") return;
+      const nodes = ref.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)");
+      if (!nodes?.length) return;
+      const first = nodes[0],
+        last = nodes[nodes.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
       }
     };
     document.addEventListener("keydown", handler);
@@ -482,363 +1209,280 @@ function History({ w, close }: { w: Workbench; close: () => void }) {
     };
   }, [close]);
   return (
-    <div
-      className="modal-backdrop"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) close();
-      }}
-    >
-      <div
-        className="history-drawer"
-        ref={ref}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="history-title"
-      >
-        <header>
-          <div>
-            <span className="eyebrow">ARCHIVE / RUN HISTORY</span>
-            <h2 id="history-title">运行档案</h2>
-          </div>
-          <button aria-label="关闭运行历史" onClick={close}>
-            ×
+    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+      <div className="drawer" ref={ref} role="dialog" aria-modal="true" aria-labelledby="history-title">
+        <header className="hud-head">
+          <h2 id="history-title">
+            <span className="code">[档案]</span>运行档案
+          </h2>
+          <button className="icon-btn" aria-label="关闭运行档案" onClick={close}>
+            <kbd className="keycap">ESC</kbd>
+            <Icon name="close" size={16} />
           </button>
         </header>
-        <div className="history-list">
+        <p className="drawer-note">每次执行保存当时的配置、排期与命中明细，回看不受数据重建影响。</p>
+        <div className="drawer-list">
           {w.history.length === 0 ? (
-            <p className="history-empty">
-              完成一次执行后，这里会保留配置、排期和风控结果。
-            </p>
+            <p className="drawer-empty">还没有执行记录。</p>
           ) : (
             w.history.map((r, i) => (
               <button
-                className="history-item"
+                className={"run-card " + (w.historical && w.run?.id === r.id ? "on" : "")}
                 key={r.id}
-                disabled={w.running}
+                disabled={w.running || !!w.busy}
                 onClick={() => {
                   void w.openHistory(r.id);
                   close();
                 }}
               >
-                <span className="history-index">
-                  {String(i + 1).padStart(2, "0")}
-                </span>
-                <div>
+                <span className="run-index">{pad(i + 1)}</span>
+                <span className="run-main">
                   <b className="mono">{r.id}</b>
-                  <p>
-                    {new Date(r.started_at).toLocaleString("zh-CN", {
-                      timeZone: "Asia/Shanghai",
-                      hour12: false,
-                    })}
-                  </p>
                   <small>
-                    {number(r.dataset.size)} 笔 / {r.max_workers} WORKERS /{" "}
-                    {r.fail_task_id ? "故障 " + r.fail_task_id : "正常执行"}
+                    {new Date(r.started_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })}
                   </small>
-                </div>
-                <span className={"history-result " + r.status}>
-                  {label[r.status]}
-                  <strong>{ms(r.actual_ms)}</strong>
+                  <span className="run-tags">
+                    <Chip>{number(r.dataset.size)} 笔</Chip>
+                    <Chip>{r.max_workers} 并发</Chip>
+                    {r.fail_task_id && <Chip tone="red">故障 {r.fail_task_id}</Chip>}
+                  </span>
                 </span>
-                <span>↗</span>
+                <span className="run-result">
+                  <span className={"state-tag " + (r.status === "SUCCEEDED" ? "success" : r.status.toLowerCase())}>
+                    {label[r.status]}
+                  </span>
+                  <b>{number(Math.round(r.actual_ms))}</b>
+                  <small>ms</small>
+                </span>
               </button>
             ))
           )}
         </div>
-        <footer>完整配置与结果按运行快照保存</footer>
       </div>
     </div>
   );
 }
 
+/* ================= 主界面 ================= */
 export default function App() {
-  const w = useWorkbench(),
-    [hover, setHover] = useState(""),
-    [historyOpen, setHistoryOpen] = useState(false);
-  const p = w.plan;
-  const scenario = !!p?.impact.fail_task;
-  const savings = p ? Math.round((1 - p.parallel_ms / p.serial_ms) * 100) : 0;
+  const w = useWorkbench();
+  const [hover, setHover] = useState("");
+  const [selected, setSelectedRaw] = useState("");
+  const [trace, setTrace] = useState<string[]>([]);
+  const [pointer, setPointer] = useState<{ from: Element | null; src: string[] }>({ from: null, src: [] });
+  const setSelected = useCallback((id: string) => {
+    setSelectedRaw(id);
+    if (id) setTrace([]);
+  }, []);
+  const traceCtx = useMemo(
+    () => ({
+      open: (k: string) => {
+        setSelectedRaw("");
+        setTrace([k]);
+      },
+      point: (from: Element | null, src: string[]) => setPointer({ from, src }),
+    }),
+    [],
+  );
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [seen, setSeen] = useState<number | null>(null);
+  const [dark, setDark] = useState(() => {
+    try {
+      return localStorage.getItem("finbatch-theme") === "dark";
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    try {
+      localStorage.setItem("finbatch-theme", dark ? "dark" : "light");
+    } catch {
+      /* 存储不可用时只影响偏好记忆 */
+    }
+  }, [dark]);
+  useEffect(() => {
+    if (seen === null && w.history.length) setSeen(w.history.length);
+  }, [w.history.length, seen]);
+
   const visibleRun = w.run && (w.historical || !w.dirty) ? w.run : null;
+  const phase: Phase = w.historical
+    ? "history"
+    : w.running
+      ? "run"
+      : w.cycle.length
+        ? "cycle"
+        : w.dirty
+          ? "config"
+          : visibleRun
+            ? "done"
+            : "ready";
+  const step = { config: 0, cycle: 0, ready: 1, run: 2, done: 3, history: 3 }[phase];
+  const finished = w.run?.tasks.filter((t) => !["PENDING", "RUNNING"].includes(t.status)).length ?? 0;
+
+  const openHistory = useCallback(() => {
+    void w.loadHistory();
+    setSeen(w.history.length);
+    setHistoryOpen(true);
+  }, [w]);
+
+  const cta = {
+    config: { label: "调度评估", hint: "校验依赖 · 计算排期", icon: "eval", run: () => void w.evaluate(), disabled: !!w.busy },
+    cycle: { label: "调度评估", hint: "先解除循环依赖", icon: "eval", run: () => {}, disabled: true },
+    ready: { label: "启动执行", hint: "按预演计划运行", icon: "play", run: () => void w.start(), disabled: !!w.busy || !w.plan },
+    run: { label: "执行中", hint: `${finished}/${w.run?.tasks.length ?? 6} 已结束`, icon: "target", run: () => {}, disabled: true },
+    done: { label: "再次执行", hint: "沿用当前配置", icon: "play", run: () => void w.start(), disabled: !!w.busy },
+    history: { label: "返回当前配置", hint: "退出历史快照", icon: "reset", run: w.leaveHistory, disabled: false },
+  }[phase];
+  const ctaRef = useRef(cta);
+  ctaRef.current = cta;
+
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      const typing = (e.target as HTMLElement)?.tagName === "INPUT";
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        if (!ctaRef.current.disabled) ctaRef.current.run();
+      } else if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "h" && !historyOpen) {
+        openHistory();
+      } else if (e.key === "Escape" && !historyOpen) {
+        setSelected("");
+        setTrace([]);
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [historyOpen, openHistory]);
+
+  const unread = seen !== null && w.history.length > seen;
+  const chart = useMemo(
+    () => ({
+      tasks: w.viewTasks,
+      plan: w.plan,
+      run: visibleRun,
+      cycle: w.cycle,
+      failure: w.historical ? (w.run?.fail_task_id ?? "") : w.failure,
+      selected,
+      hover,
+      elapsed: w.elapsed,
+      running: w.running,
+      onSelect: setSelected,
+      onHover: setHover,
+      onTrace: traceCtx.open,
+    }),
+    [w.viewTasks, w.plan, visibleRun, w.cycle, w.historical, w.run, w.failure, selected, hover, w.elapsed, w.running, setSelected, traceCtx],
+  );
+
   return (
-    <div className="app">
-      <nav className="rail" aria-label="工作区导航">
-        <a className="rail-logo" href="#" aria-label="FinBatch 工作台">
-          <Glyph />
-        </a>
-        <a
-          className="rail-nav active"
-          href="#workspace"
-          aria-label="调度工作台"
-        >
-          <span>⊞</span>
-          <small>01</small>
-        </a>
-        <a className="rail-nav" href="#risk" aria-label="风控结果">
-          <span>⌁</span>
-          <small>02</small>
-        </a>
-        <button
-          className="rail-nav"
-          onClick={() => {
-            void w.loadHistory();
-            setHistoryOpen(true);
-          }}
-          aria-label="运行历史"
-        >
-          <span>◷</span>
-          <small>03</small>
-        </button>
-        <div className="rail-caption">SYSTEMS / DATA / DECISIONS</div>
-        <span className="rail-bottom">CN</span>
-      </nav>
-      <header className="topbar">
-        <a href="#" className="brand">
-          FINBATCH<span>®</span>
-        </a>
-        <span className="topbar-divider" />
-        <span className="product-name">金融日终风控调度工作台</span>
-        <div className="topbar-right">
-          <span className={"connection " + (w.running ? "live" : "")}>
-            <i />
-            {w.connection}
-          </span>
-          <span className="today mono">
-            {new Date().toLocaleDateString("en-CA", {
-              timeZone: "Asia/Shanghai",
-            })}
-          </span>
-          <button
-            className="history-button"
-            onClick={() => {
-              void w.loadHistory();
-              setHistoryOpen(true);
-            }}
-          >
-            运行档案 <span>↗</span>
-          </button>
-        </div>
-      </header>
-      <main id="workspace">
-        <section className="hero">
-          <div className="hero-title">
-            <span className="eyebrow">END-OF-DAY / RISK ORCHESTRATION</span>
-            <h1>
-              RISK<span>/</span>
-              <br />
-              CONTROL<span className="title-dot">.</span>
-            </h1>
-            <p>预演每条路径，掌握每次执行。</p>
-          </div>
-          <div className="hero-measure">
-            <div className="measure-caption">
-              <span>{scenario ? "故障场景终止时间" : "预计并行工期"}</span>
-              <span className="mono">
-                PARALLEL /{" "}
-                {String(w.historical ? w.run?.max_workers : w.workers).padStart(
-                  2,
-                  "0",
-                )}{" "}
-                WORKERS
-              </span>
+    <TraceCtx.Provider value={traceCtx}>
+    <div className={"app phase-" + phase}>
+      <TopBar w={w} step={step} dark={dark} setDark={setDark} openHistory={openHistory} unread={unread} />
+      <GuideBar phase={phase} w={w} />
+      <main className="stage">
+        <Params w={w} onSelect={setSelected} />
+        <section className="canvas">
+          <Metrics w={w} phase={phase} />
+          {w.error && (
+            <div className="alert" role="alert">
+              <span className="hazard" aria-hidden="true" />
+              <p>
+                <b>未完成</b>
+                {w.error}
+              </p>
+              <button className="icon-btn" aria-label="关闭错误提示" onClick={() => w.setError("")}>
+                <Icon name="close" size={16} />
+              </button>
             </div>
-            <div className="measure-number">
-              {p ? (p.parallel_ms / 1000).toFixed(3) : "—"}
-              <small>s</small>
-              <span className="measure-arrow">↗</span>
+          )}
+          <div className="canvas-card topology">
+            <div className="canvas-head">
+              <h2>
+                <span className="code">[02]</span>任务依赖拓扑
+              </h2>
+              <ul className="legend" aria-label="图例">
+                <li>
+                  <i className="lg-band" />
+                  关键路径
+                </li>
+                <li>
+                  <i className="lg-dash" />
+                  熔断边
+                </li>
+                <li>
+                  <i className="lg-signal" />
+                  注入故障
+                </li>
+              </ul>
             </div>
-            <div className="comparison">
-              <div>
-                <span>{scenario ? "全图" : "串行"}</span>
-                <i style={{ width: "100%" }} />
-                <b>{p ? ms(p.serial_ms) : "—"}</b>
-              </div>
-              <div className="parallel">
-                <span>{scenario ? "终止" : "并行"}</span>
-                <i
-                  style={{
-                    width: `${p ? (p.parallel_ms / p.serial_ms) * 100 : 0}%`,
-                  }}
-                />
-                <b>{p ? ms(p.parallel_ms) : "—"}</b>
-              </div>
+            <div className="graph-stage">
+              {w.viewTasks.length ? <Graph {...chart} /> : <p className="loading">正在载入任务图…</p>}
             </div>
           </div>
-          <div className="hero-side">
-            <span className="eyebrow">
-              {scenario ? "CASCADE IMPACT" : "EFFICIENCY GAIN"}
-            </span>
-            <strong>
-              {scenario ? p?.impact.skipped.length : savings}
-              <small>{scenario ? "任务" : "%"}</small>
-            </strong>
-            <span>{scenario ? "下游熔断影响" : "预计节省耗时"}</span>
-            <div className="hero-barcode" />
-            <div className="hero-coordinates">
-              <span>06 TASKS</span>
-              <span>04 RULES</span>
+          <div className="canvas-card schedule">
+            <div className="canvas-head">
+              <h2>
+                <span className="code">[03]</span>排期时间轴
+                <span className="stale-tag">上次评估结果</span>
+              </h2>
+              <ul className="legend" aria-label="图例">
+                <li>
+                  <i className="lg-est" />
+                  预计
+                </li>
+                <li>
+                  <i className="lg-act" />
+                  实际
+                </li>
+                <li>
+                  <i className="lg-wait" />
+                  等槽位
+                </li>
+                <li>
+                  <i className="lg-slack" />
+                  浮动
+                </li>
+              </ul>
             </div>
+            {w.plan ? <Timeline {...chart} /> : <p className="loading">评估后显示排期…</p>}
           </div>
         </section>
-        <div className="workbench">
-          <Controls w={w} />
-          <div className="main-panels">
-            <div className="execution-bar" aria-live="polite">
-              <div>
-                <i
-                  className={"run-indicator " + (w.running ? "running" : "")}
-                />
-                <b>{visibleRun ? label[visibleRun.status] : "调度预演"}</b>
-                <span>
-                  {visibleRun
-                    ? visibleRun.id
-                    : w.dirty
-                      ? "参数已修改"
-                      : "依赖图已就绪"}
-                </span>
-                {w.historical && (
-                  <>
-                    <span className="archive-tag">历史快照</span>
-                    <button className="return-current" onClick={w.leaveHistory}>
-                      返回当前配置 ↗
-                    </button>
-                  </>
-                )}
-              </div>
-              <div>
-                <span>
-                  实际{" "}
-                  <b className="mono">
-                    {visibleRun
-                      ? ms(w.running ? w.elapsed : visibleRun.actual_ms)
-                      : "—"}
-                  </b>
-                </span>
-                <span>
-                  {scenario ? "故障预演" : "加速比"}{" "}
-                  <b className="mono">
-                    {scenario
-                      ? p?.impact.fail_task
-                      : (p?.speedup.toFixed(2) ?? "—") + "×"}
-                  </b>
-                </span>
-              </div>
-            </div>
-            {(w.error || w.cycle.length > 0) && (
-              <div className="error-banner" role="alert">
-                <span>
-                  × {w.error}
-                  {w.cycle.length > 0 && <b>{w.cycle.join(" → ")}</b>}
-                </span>
-                <button
-                  aria-label="关闭错误提示"
-                  onClick={() => w.setError("")}
-                >
-                  ×
-                </button>
-              </div>
-            )}
-            {scenario && p && (
-              <div className="impact-banner">
-                <b>故障预演 / {p.impact.fail_task}</b>
-                <span>
-                  跳过 {p.impact.skipped.join("、") || "无"} · 独立分支继续执行
-                </span>
-              </div>
-            )}
-            <div className="visual-panels">
-              <section className="graph-panel">
-                <Heading index="02/A">
-                  任务依赖拓扑
-                  <aside className="legend">
-                    <i />
-                    关键路径
-                  </aside>
-                </Heading>
-                {w.tasks.length ? (
-                  <Graph
-                    w={{ ...w, run: visibleRun }}
-                    hover={hover}
-                    setHover={setHover}
-                  />
-                ) : (
-                  <div className="loading-grid">正在载入执行图…</div>
-                )}
-                <div className="critical-path">
-                  <span>CRITICAL PATH</span>
-                  <div>
-                    {p?.critical_path.map((id, i) => (
-                      <span key={id}>
-                        {i > 0 && <i>→</i>}
-                        <b>{id}</b>
-                      </span>
-                    ))}
-                  </div>
-                  <small>{p ? ms(p.dependency_ms) : "—"}</small>
-                </div>
-              </section>
-              <section className="timeline-panel">
-                <Heading index="02/B">
-                  执行时间轴
-                  <aside className="micro mono">
-                    {w.running ? "LIVE / " + ms(w.elapsed) : "TIME / ms"}
-                  </aside>
-                </Heading>
-                {p ? (
-                  <Timeline
-                    w={{ ...w, run: visibleRun }}
-                    hover={hover}
-                    setHover={setHover}
-                  />
-                ) : (
-                  <div className="loading-grid">选择参数后点击调度评估</div>
-                )}
-                <div className="timeline-legend">
-                  <span>
-                    <i className="ghost" />
-                    预计
-                  </span>
-                  <span>
-                    <i className="solid" />
-                    实际
-                  </span>
-                  <span>
-                    <i className="hatch" />
-                    资源等待
-                  </span>
-                  <span>
-                    <i className="whisker" />
-                    浮动
-                  </span>
-                </div>
-              </section>
-            </div>
-            <Risk
-              w={{
-                ...w,
-                run: visibleRun,
-                report: visibleRun ? w.report : null,
-                hits: visibleRun ? w.hits : null,
-              }}
+        <aside className="side">
+          {trace.length ? (
+            <TracePanel w={w} run={visibleRun} stack={trace} setStack={setTrace} onNode={setSelected} />
+          ) : (
+            <Inspector w={w} id={selected} run={visibleRun} onSelect={setSelected} onHover={setHover} />
+          )}
+          <RiskBrief w={w} visible={!!visibleRun} />
+          <div className="cta-dock">
+            <PrimaryAction
+              label={cta.label}
+              hint={cta.hint}
+              icon={cta.icon}
+              keycap="CTRL ↵"
+              active={phase === "run"}
+              disabled={cta.disabled}
+              onClick={cta.run}
             />
           </div>
-        </div>
-        <footer className="page-footer">
-          <span>FINBATCH / FINANCIAL SYSTEMS LAB</span>
-          <span>
-            依赖清晰 · 执行可见 · 结果可追溯 <b>↗</b>
-          </span>
-        </footer>
+        </aside>
       </main>
+      <Results w={w} visible={!!visibleRun} />
+      <footer className="foot">
+        <span>FINBATCH / 1.1.0</span>
+        <span>交易数据为程序生成 · T4 为真实规则计算 · 其余任务以等待模拟耗时</span>
+      </footer>
       {w.toast && (
         <div className="toast" role="status">
-          <span>✓</span>
+          <i aria-hidden="true" />
           {w.toast}
-          <button aria-label="关闭反馈" onClick={() => w.notify("")}>
-            ×
+          <button className="icon-btn" aria-label="关闭提示" onClick={() => w.notify("")}>
+            <Icon name="close" size={14} />
           </button>
         </div>
       )}
       {historyOpen && <History w={w} close={() => setHistoryOpen(false)} />}
+      <PointerLayer from={trace.length ? pointer.from : null} src={pointer.src} />
     </div>
+    </TraceCtx.Provider>
   );
 }

@@ -36,7 +36,7 @@ def create_app(db_path: str | None = None, time_scale: float | None = None) -> F
         await app.state.manager.close()
         repo.close()
 
-    app = FastAPI(title="FinBatch Workbench", version="1.0.0", lifespan=lifespan)
+    app = FastAPI(title="FinBatch Workbench", version="1.1.0", lifespan=lifespan)
 
     def problem(status: int, title: str, detail: str, **extra):
         return JSONResponse(
