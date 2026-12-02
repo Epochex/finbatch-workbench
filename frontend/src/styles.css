@@ -634,7 +634,6 @@
 
 @layer layout {
   .app {
-    max-width: 1680px;
     margin: 0 auto;
     padding: 0 var(--s6) var(--s5);
   }
@@ -2348,15 +2347,73 @@
 @layer layout {
   /* 滑条 + 数字输入 */
   .range-field {
+    --input-w: 112px;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 112px;
+    /* 两列都用 fr，才能在“滑条 ↔ 只留数字”之间做列宽过渡 */
+    grid-template-columns: minmax(0, 1fr) minmax(var(--input-w), 0fr);
     align-items: end;
     gap: var(--s4);
+    transition: grid-template-columns var(--t-enter) var(--ease), gap var(--t-enter) var(--ease);
+  }
+  .range-field.beyond {
+    grid-template-columns: minmax(0, 0fr) minmax(var(--input-w), 1fr);
+    gap: 0;
   }
   .range-track {
     position: relative;
     height: 44px;
     border-bottom: 1px solid var(--ink);
+    transition: opacity var(--t-mid) var(--ease), transform var(--t-enter) var(--ease), visibility 0s;
+  }
+  .range-field.beyond .range-track {
+    opacity: 0;
+    transform: translateX(-24px) scaleX(0.6);
+    transform-origin: left;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity var(--t-fast) var(--ease), transform var(--t-enter) var(--ease), visibility 0s var(--t-enter);
+  }
+  .range-custom {
+    display: inline-flex;
+    align-items: baseline;
+    gap: var(--s2);
+    flex: none;
+    margin-right: auto;
+    max-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    opacity: 0;
+    font-size: var(--fs-xs);
+    font-weight: 700;
+    transition: max-width var(--t-enter) var(--ease), opacity var(--t-mid) var(--ease);
+  }
+  .range-field.beyond .range-custom {
+    max-width: 240px;
+    opacity: 1;
+    transition-delay: 120ms;
+  }
+  .range-custom::before {
+    content: "";
+    flex: none;
+    align-self: center;
+    width: 8px;
+    height: 8px;
+    background: var(--lime);
+    box-shadow: 0 0 0 1px var(--ink);
+  }
+  .range-custom button {
+    flex: none;
+    white-space: nowrap;
+    font-size: var(--fs-xs);
+    font-weight: 500;
+    color: var(--ink-2);
+    border-bottom: 1px dotted var(--ink-3);
+  }
+  .range-custom button:hover,
+  .range-custom button:focus-visible {
+    color: var(--ink);
+    border-bottom-color: var(--ink);
+    outline: none;
   }
   .range-fill {
     position: absolute;
@@ -2386,26 +2443,32 @@
     height: 24px;
     background: transparent;
   }
+  /* 拇指是一根细竖线：读数位置更精确 */
   .range-track input[type="range"]::-webkit-slider-thumb {
     appearance: none;
-    width: 14px;
+    width: 3px;
     height: 24px;
     background: var(--ink);
     border: 0;
     box-shadow: 0 0 0 2px var(--paper);
-    transition: transform var(--t-fast);
+    transition: box-shadow var(--t-fast), height var(--t-fast);
   }
   .range-track input[type="range"]::-moz-range-thumb {
-    width: 14px;
+    width: 3px;
     height: 24px;
     background: var(--ink);
     border: 0;
     border-radius: 0;
+    box-shadow: 0 0 0 2px var(--paper);
   }
   .range-track input[type="range"]:hover::-webkit-slider-thumb,
+  .range-track input[type="range"]:active::-webkit-slider-thumb,
   .range-track input[type="range"]:focus-visible::-webkit-slider-thumb {
-    transform: scaleX(1.3);
     background: var(--ink);
+    box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px var(--lime);
+  }
+  .range-track input[type="range"]:hover::-moz-range-thumb,
+  .range-track input[type="range"]:focus-visible::-moz-range-thumb {
     box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px var(--lime);
   }
   .range-track input[type="range"]:focus-visible {
@@ -2984,7 +3047,7 @@
   }
   @media (max-width: 720px) {
     .range-field {
-      grid-template-columns: minmax(0, 1fr) 80px;
+      --input-w: 80px;
     }
     .fault-sheet {
       padding-inline: var(--s4);
@@ -3011,6 +3074,30 @@
     }
     .graph-stage {
       height: 260px;
+    }
+  }
+}
+
+/* ===================== 1.3：宽屏适配 ===================== */
+@layer responsive {
+  @media (min-width: 2200px) {
+    :root {
+      zoom: 1.2;
+    }
+  }
+  @media (min-width: 2500px) {
+    :root {
+      zoom: 1.33;
+    }
+  }
+  @media (min-width: 3000px) {
+    :root {
+      zoom: 1.6;
+    }
+  }
+  @media (min-width: 3600px) {
+    :root {
+      zoom: 2;
     }
   }
 }

@@ -89,6 +89,7 @@ def test_sse_resume_and_invalid_inputs(client):
     response = client.get(f"/api/runs/{id}/events", headers={"Last-Event-ID": str(state["seq"] - 1)})
     assert "event: run.completed" in response.text
     assert client.post("/api/runs", json={"max_workers": 0}).status_code == 422
+    assert client.post("/api/schedule/evaluate", json={"max_workers": 33}).status_code == 422
     assert client.post("/api/dataset/reset", json={"size": -1}).status_code == 422
     assert client.get("/api/runs/absent").status_code == 404
     assert client.get(f"/api/runs/{id}/risk-hits?page=0").status_code == 422
@@ -156,3 +157,10 @@ def test_scan_preview_matches_executed_report(client):
     report = client.get(f"/api/runs/{state['id']}/risk-report").json()
     for key in ["hit_transactions", "risk_amount_cents", "by_rule", "by_severity", "by_type", "top_accounts"]:
         assert preview[key] == report[key]
+
+
+def test_custom_concurrency_beyond_slider(client):
+    # 自定义并发超过 6：不报错，工期停在依赖下界
+    wide = client.post("/api/schedule/evaluate", json={"max_workers": 12}).json()
+    assert wide["parallel_ms"] == client.post("/api/schedule/evaluate", json={"max_workers": 6}).json()["parallel_ms"]
+    assert client.post("/api/schedule/evaluate", json={"max_workers": 32}).status_code == 200

@@ -253,6 +253,7 @@ function Params({ w, onSelect, openFault }: { w: Workbench; onSelect: (id: strin
           value={workers}
           min={1}
           max={6}
+          inputMax={32}
           unit="槽位"
           marks={[1, 2, 3, 4, 5, 6]}
           format={String}
@@ -1646,7 +1647,7 @@ export default function App() {
       </main>
       <Results w={w} visible={!!visibleRun} />
       <footer className="foot">
-        <span>FINBATCH / 1.2.1</span>
+        <span>FINBATCH / 1.3.0</span>
         <span>交易数据为程序生成 · T4 为真实规则计算 · 其余任务以等待模拟耗时</span>
       </footer>
       {w.toast && (

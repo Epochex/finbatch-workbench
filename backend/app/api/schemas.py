@@ -4,6 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..domain.faults import Fault
 from ..domain.models import TaskSpec
+from ..domain.planner import MAX_WORKERS
 
 
 class TaskDTO(BaseModel):
@@ -42,7 +43,7 @@ class TaskConfig(BaseModel):
 class EvaluateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     tasks: list[TaskDTO] | None = Field(default=None, min_length=6, max_length=6)
-    max_workers: int = Field(default=2, ge=1, le=6, strict=True)
+    max_workers: int = Field(default=2, ge=1, le=MAX_WORKERS, strict=True)
     fail_task_id: Literal["T1", "T2", "T3", "T4", "T5", "T6"] | None = None
     fail_type: Literal["EXCEPTION", "TIMEOUT", "DATA", "OOM"] = "EXCEPTION"
     fail_at: int = Field(default=50, ge=0, le=99, strict=True)

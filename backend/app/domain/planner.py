@@ -6,6 +6,9 @@ from .dag import Dag, GraphError
 from .faults import Fault
 from .models import TaskSpec
 
+# 槽位上限：滑条覆盖 1–6，界面可自定义输入更大的值
+MAX_WORKERS = 32
+
 
 def evaluate(
     tasks: list[TaskSpec],
@@ -17,8 +20,8 @@ def evaluate(
     if fault is None and fail_task_id is not None:
         fault = Fault(fail_task_id)
     fail_task_id = fault.task_id if fault else None
-    if isinstance(max_workers, bool) or not 1 <= max_workers <= 6:
-        raise GraphError("最大并发数须在 1 至 6 之间")
+    if isinstance(max_workers, bool) or not 1 <= max_workers <= MAX_WORKERS:
+        raise GraphError(f"最大并发数须在 1 至 {MAX_WORKERS} 之间")
     if rows < 1:
         raise GraphError("流水数量须为正数")
     g = Dag(tasks)

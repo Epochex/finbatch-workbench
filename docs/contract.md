@@ -11,7 +11,7 @@ Planner returns JSON: serial_ms, parallel_ms, lower_bound_ms, speedup, graph_wid
 ## HTTP JSON
 GET /api/tasks -> {tasks:TaskDTO[]}; PUT /api/tasks accepts {tasks:TaskDTO[]}.
 TaskDTO id,name,duration_ms,deps:string[],duration_mode:'FIXED'|'DYNAMIC'. T4 id controls real scanning regardless duration_mode. IDs fixed T1..T6, names editable. Dynamic mode only T4.
-POST /api/schedule/evaluate; POST /api/runs: {tasks?:TaskDTO[],max_workers:1..6,fail_task_id?:string|null,fail_type?:"EXCEPTION"|"TIMEOUT"|"DATA"|"OOM"=EXCEPTION,fail_at?:0..99=50}. Evaluate -> planner output. Start -> 202 {run_id}.
+POST /api/schedule/evaluate; POST /api/runs: {tasks?:TaskDTO[],max_workers:1..32,fail_task_id?:string|null,fail_type?:"EXCEPTION"|"TIMEOUT"|"DATA"|"OOM"=EXCEPTION,fail_at?:0..99=50}. Evaluate -> planner output. Start -> 202 {run_id}.
 GET /api/dataset/summary -> {size,seed,accounts,total_amount_cents,by_type:{BUY,SELL,TRANSFER},by_risk:{LOW,MEDIUM,HIGH}}.
 POST /api/dataset/reset {size:1000..5000,seed:int} -> same summary.
 GET /api/runs -> {runs:RunSnapshot[]}.

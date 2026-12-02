@@ -381,11 +381,14 @@ export function RangeField({
   disabled,
   onCommit,
   format = (v: number) => v.toLocaleString("zh-CN"),
+  inputMax,
 }: {
   label: string;
   value: number;
   min: number;
   max: number;
+  /** 数字框允许超出滑条的上限；超出时滑条收起，只保留自定义数值 */
+  inputMax?: number;
   step?: number;
   unit?: string;
   marks?: number[];
@@ -399,17 +402,19 @@ export function RangeField({
     setDraft(value);
     setText(String(value));
   }, [value]);
-  const clamp = (v: number) => Math.min(max, Math.max(min, Math.round(v / step) * step));
+  const top = inputMax ?? max;
+  const clamp = (v: number, hi = top) => Math.min(hi, Math.max(min, Math.round(v / step) * step));
   const commit = (v: number) => {
     const n = clamp(v);
     setDraft(n);
     setText(String(n));
     if (n !== value) onCommit(n);
   };
-  const pct = ((draft - min) / (max - min)) * 100;
+  const pct = ((Math.min(draft, max) - min) / (max - min)) * 100;
+  const beyond = draft > max;
   return (
-    <div className={"range-field" + (disabled ? " disabled" : "")}>
-      <div className="range-track" style={{ "--p": `${pct}%` } as CSSProperties}>
+    <div className={"range-field" + (beyond ? " beyond" : "") + (disabled ? " disabled" : "")}>
+      <div className="range-track" style={{ "--p": `${pct}%` } as CSSProperties} aria-hidden={beyond || undefined}>
         <span className="range-fill" aria-hidden="true" />
         {marks.map((m) => (
           <button
@@ -417,7 +422,7 @@ export function RangeField({
             type="button"
             className={"range-mark" + (m === draft ? " on" : "")}
             style={{ left: `${((m - min) / (max - min)) * 100}%` }}
-            disabled={disabled}
+            disabled={disabled || beyond}
             onClick={() => commit(m)}
             tabIndex={-1}
           >
@@ -431,24 +436,41 @@ export function RangeField({
           min={min}
           max={max}
           step={step}
-          value={draft}
-          disabled={disabled}
+          value={Math.min(draft, max)}
+          disabled={disabled || beyond}
+          tabIndex={beyond ? -1 : undefined}
           onChange={(e) => {
             setDraft(Number(e.target.value));
             setText(e.target.value);
           }}
           onPointerUp={(e) => commit(Number((e.target as HTMLInputElement).value))}
           onKeyUp={(e) => commit(Number((e.target as HTMLInputElement).value))}
-          onBlur={(e) => commit(Number(e.target.value))}
+          onBlur={(e) => !beyond && commit(Number(e.target.value))}
         />
       </div>
-      <label className="range-input">
+      <div className="range-input">
+        {inputMax != null && (
+          <span className="range-custom" aria-hidden={!beyond || undefined}>
+            自定义
+            <button
+              type="button"
+              tabIndex={beyond ? 0 : -1}
+              disabled={disabled || !beyond}
+              onClick={(e) => {
+                e.preventDefault();
+                commit(max);
+              }}
+            >
+              ← 回到滑条
+            </button>
+          </span>
+        )}
         <input
           type="number"
           inputMode="numeric"
           aria-label={label + "（输入）"}
           min={min}
-          max={max}
+          max={top}
           step={step}
           value={text}
           disabled={disabled}
@@ -463,7 +485,7 @@ export function RangeField({
           }}
         />
         {unit && <em>{unit}</em>}
-      </label>
+      </div>
     </div>
   );
 }
