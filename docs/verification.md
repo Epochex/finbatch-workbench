@@ -1,16 +1,40 @@
-# 验收记录
+# 验证记录
 
-2026-12-01，Windows，Python 3.11.15，Node.js 24.14.1。
+## v1.5.0 · 2026-12-03
 
-- 后端：31 项 pytest 通过，含六个节点故障参数化、黄金工期、随机 DAG、精确反链枚举、规则边界、SSE 续传、历史保留、重启恢复、写入失败原子性与独立分支完成。
-- 静态检查：ruff check 与 domain 的 mypy --strict 通过。
-- 前端：6 项 Vitest 通过；TypeScript 检查和 Vite 生产构建通过。
-- 浏览器：实际点击评估和执行、1 worker 资源等待、5K 数据关键路径翻转、T2 熔断、T1↔T6 环检测与标红、风险等级筛选、分页、历史快照执行约束；正常流程无 JavaScript 异常，环用例返回预期 422。
-- 视口：1440×900 桌面与 390×844 手机；手机 document.scrollWidth 等于视口宽度。小屏图表支持自身横向滚动。
-- 干净启动：新建虚拟环境、独立 SQLite、预构建前端与默认数据，27.52 秒就绪，31.42 秒完成成功执行、3,000 笔扫描、13 笔命中、83,883,100 分风险金额校验。机器测量详见 clean-start.json。
-- ZIP 复验：从实际交付包解压到独立目录并新建虚拟环境，28.37 秒就绪，32.37 秒完成同一完整流程；结果见 zip-start.json。最终压缩包逐文件读取并与工作区字节比较，CRC 校验通过。
-- 交付包启动：直接解压 ZIP 到隔离目录，新建虚拟环境并初始化独立数据库，28.37 秒就绪、32.37 秒完成全部流程；工期 3,900 ms、真实执行 3,930 ms、13 笔命中及金额均通过断言。机器测量详见 zip-start.json。
+本地环境：Windows、Python 3.11.15、Node.js 24.14.1。浏览器模式使用站点自带的 Pyodide 314.0.8。
 
-复现命令：在 backend 执行 pytest、ruff check app tests、mypy --strict app/domain；在 frontend 执行 npm test、npm run typecheck、npm run build。完整隔离启动验证使用 python scripts/verify_clean.py，可加 --archive 指向交付压缩包。
+- 后端：43 项 pytest 通过；Ruff、领域层严格 mypy 通过。
+- 前端：11 项 Vitest 通过；TypeScript、服务端构建与 Pages 构建通过。
+- 浏览器：默认 3,900 ms 预演、真实执行、13 笔命中和 83,883,100 分金额核对；5K 数据预演 4,100 ms；T2 失败后 T4/T6 跳过、T5 成功。
+- 持久化：关闭并重启整个浏览器后，SQLite 历史从 IndexedDB 恢复；多个标签页共享最新数据与运行时。
+- 故障回归：注入 IndexedDB 写入失败后仍返回运行 ID、推送完成状态，页面显示保存错误；独立审查实际复现并复验。
+- 加速执行：120 ms 真实规则计算可在加速排程下成功完成；注入异步扫描器时无需系统线程。
+- 静态发布：以真实 /finbatch-workbench/ 子路径运行，Python/Wasm、字体和应用资源均由本站提供，测试期间没有第三方请求或浏览器异常；390 px 视口无页面横向溢出。
+- 交付：ZIP 逐文件与工作区字节比较并校验 CRC；verify_clean.py 从 ZIP 解包、新建虚拟环境和独立数据库，验证完整批次。
 
-GitHub Actions 已配置 Windows / Ubuntu 后端与 Node.js 前端验证流程。运行证据来自本地实际执行。
+复现：
+
+```text
+cd backend
+.venv/Scripts/python -m pytest -q
+.venv/Scripts/python -m ruff check app tests ../scripts ../start.py
+.venv/Scripts/python -m mypy --strict app/domain
+cd ../frontend
+npm ci
+npm test
+npm run build
+npm run build:pages
+npx playwright install chromium --only-shell
+npm run test:browser
+```
+
+在 macOS/Linux 使用 .venv/bin/python。从根目录运行 python scripts/package.py 与 python scripts/verify_clean.py --archive delivery/FinBatch-Workbench.zip 可复验交付包。
+
+## 云端流程
+
+[CI & Pages](https://github.com/Epochex/finbatch-workbench/actions/workflows/ci.yml) 在 Windows、Ubuntu 执行后端验证，完成两种前端构建、真实浏览器回归及干净 ZIP 启动后部署；随后对公网 URL 重跑浏览器回归。执行日志、ZIP 与浏览器证据保存在对应工作流运行中。
+
+## 首版记录
+
+v1.0.0 的干净启动数据保留在 [clean-start.json](clean-start.json) 与 [zip-start.json](zip-start.json)，供对应 Git 标签复现。

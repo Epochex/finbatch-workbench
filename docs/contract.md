@@ -1,29 +1,84 @@
-# Shared implementation contract
+# 运行与接口契约
 
-## Domain Python
-`app.domain.models.TaskSpec` frozen dataclass: id:str, name:str, duration_ms:int, deps:tuple[str,...], duration_mode:str='FIXED'. `default_tasks() -> list[TaskSpec]`.
-`app.domain.planner.evaluate(tasks: list[TaskSpec], max_workers:int=2, rows:int=3000, fail_task_id:str|None=None, fault:Fault|None=None) -> dict`. `Fault(task_id, type="EXCEPTION"|"TIMEOUT"|"DATA"|"OOM", at=0..99)` 定义于 `app.domain.faults`；故障节点占用 `at%` 的预估耗时（TIMEOUT 占用到超时上限 预估×3+1500 ms）。plan 增加 `fault:{task_id,type,label,at}|null`。
-`app.domain.dag.Dag(tasks)` exposes `nodes` (dict id->TaskSpec), `parents`/`children` (dict id->set[str]), `order` list[str], `descendants(id)->set[str]`, `width()->int`.
-`GraphError(ValueError)` has `.cycle: list[str]` (empty for other validation).
-`app.domain.models.transition(old:str,new:str)->str` validates legal transitions; IllegalTransition exception.
-Planner returns JSON: serial_ms, parallel_ms, lower_bound_ms, speedup, graph_width, critical_path:list[str], bottom_levels:dict[str,int], constrained_chain:list[{task,wait}], impact:{fail_task,skipped,unaffected}, tasks:list[{id,name,duration_ms,deps, duration_mode,start_ms,end_ms,es,ef,ls,lf,slack_ms,is_critical,worker:int,resource_wait_ms,will_skip,estimate:{method,rows}}]. Skipped tasks start_ms/end_ms/worker null. Worker indexes 0-based. Normal CPM always computed on full graph; failure schedule halves failed task duration and skips descendants.
+## 分层
+
+- `app/domain`：纯 Python；负责 DAG、CPM、确定性排期、故障定义与风控规则。
+- `app/engine`：负责异步执行、worker 分配与状态迁移；通过 `RunRepository` 端口保存结果。
+- `app/data`：负责 SQLite、造数、运行快照、事件与命中记录。
+- `app/api` 与 `app/main.py`：校验 HTTP 请求、转换领域对象、提供 JSON 与 SSE 协议。
+- 浏览器运行方式复用上述领域、执行器与仓储代码，通过 Web Worker 消息接入前端；持久化和传输由运行环境适配。
+
+## 任务与排期
+
+`TaskSpec(id: str, name: str, duration_ms: int, deps: tuple[str, ...] = (), duration_mode: str = 'FIXED')` 为 frozen dataclass。HTTP 配置必须完整包含唯一的 T1–T6；名称长度 1–60，固定耗时为整数 1–60,000 ms，动态模式仅用于 T4。
+
+| 任务 | 默认耗时 / ms | 默认上游 |
+| --- | --- | --- |
+| T1 | 800 | — |
+| T2 | 1,200 | T1 |
+| T3 | 1,500 | T1 |
+| T4 | `ceil(rows / 500) × 120` | T2、T3 |
+| T5 | 1,000 | T3 |
+| T6 | 600 | T4、T5 |
+
+`evaluate(tasks, max_workers=2, rows=3000, fail_task_id=None, fault=None) -> dict`：并发范围 1–32；优先选择 bottom-level 较大的就绪任务，同优先级按任务 ID 排序，worker 从 0 编号。
+
+排期字段：`serial_ms`、`parallel_ms`、`dependency_ms`、`lower_bound_ms`、`speedup`、`graph_width`、`critical_path`、`priorities`、`constrained_chain`、`fault`、`impact`、`tasks`。每个任务包含 `id/name/deps/duration_ms`、`start_ms/end_ms/worker`、`resource_wait_ms`、`es/ef/ls/lf/slack_ms/is_critical`、`will_skip`、`estimate:{method,rows,duration_ms}`。跳过任务的起止时间和 worker 为 `null`。
+
+CPM 在完整依赖图上计算；`critical_path` 表示依赖关键路径，`constrained_chain` 记录实际资源约束链及等待来源。`GraphError` 带 `cycle: list[str]`，依赖成环时返回完整闭环路径。
+
+## 故障与状态
+
+`Fault(task_id, type='EXCEPTION', at=50)` 定义在 `app/domain/faults.py`，类型为 `EXCEPTION / TIMEOUT / DATA / OOM`，触发进度为整数 0–99。
+
+普通故障的预计占用耗时为 `max(1, estimate_ms × at // 100)`；超时故障在触发后停滞，持续占用 worker 至 `estimate_ms × 3 + 1500 ms`。排期与执行共用此故障定义。
+
+任务状态：`PENDING → RUNNING → SUCCESS / FAILED`，上游失败后其全部待运行后继 `PENDING → SKIPPED`，独立分支继续执行。运行状态为 `RUNNING / SUCCEEDED / FAILED`，所有任务成功时运行才为 `SUCCEEDED`。同一服务只允许一个活跃运行；执行、数据重建和保存默认配置通过同一运行锁协调。
 
 ## HTTP JSON
-GET /api/tasks -> {tasks:TaskDTO[]}; PUT /api/tasks accepts {tasks:TaskDTO[]}.
-TaskDTO id,name,duration_ms,deps:string[],duration_mode:'FIXED'|'DYNAMIC'. T4 id controls real scanning regardless duration_mode. IDs fixed T1..T6, names editable. Dynamic mode only T4.
-POST /api/schedule/evaluate; POST /api/runs: {tasks?:TaskDTO[],max_workers:1..32,fail_task_id?:string|null,fail_type?:"EXCEPTION"|"TIMEOUT"|"DATA"|"OOM"=EXCEPTION,fail_at?:0..99=50}. Evaluate -> planner output. Start -> 202 {run_id}.
-GET /api/dataset/summary -> {size,seed,accounts,total_amount_cents,by_type:{BUY,SELL,TRANSFER},by_risk:{LOW,MEDIUM,HIGH}}.
-POST /api/dataset/reset {size:1000..5000,seed:int} -> same summary.
-GET /api/runs -> {runs:RunSnapshot[]}.
-GET /api/runs/{id} -> RunSnapshot {id,status:'RUNNING'|'SUCCEEDED'|'FAILED',max_workers,fail_task_id,started_at,finished_at,actual_ms,plan:Plan,tasks:TaskRun[],seq,summary:{SUCCESS,FAILED,SKIPPED,PENDING,RUNNING}}.
-TaskRun {id,name,status,actual_start_ms:number|null,actual_end_ms:number|null,error:string|null,result:object|null,progress:number,total_batches:number,worker:number|null}.
-GET /api/runs/{id}/events SSE: event snapshot/task.updated/run.completed/progress, id seq, data is FULL RunSnapshot for every event. Subscription before snapshot; durable seq; Last-Event-ID replay; heartbeat. Frontend closes at completion and falls back to polling after 3 errors.
-GET /api/runs/{id}/risk-report -> {status:'PENDING'|'READY'|'UNAVAILABLE',scanned,hit_count,total_amount_cents,by_rule:{R1,R2,R3,R4},by_level:{MEDIUM,HIGH},rules:[{code,name,description,severity}]}.
-GET /api/runs/{id}/risk-hits?rule=&level=&page=1&page_size=8 -> {items:[{txn_id,account_id,txn_type,amount_cents,risk_level,trade_time,rules:string[],score,severity}],total,page,page_size}.
-GET /api/dataset/scan-preview -> Dry-Run 风控预演，与 risk-report 同形，另含 preview:true；报告均含 by_type:{BUY,SELL,TRANSFER} 与 top_accounts:[{account_id,risk_level,count,amount_cents,rules}]、accounts_by_amount（按命中金额排序的前 5 个账户）、amount_by_severity:{HIGH,MEDIUM}（分等级命中金额，两项之和等于 risk_amount_cents）、largest:[{txn_id,account_id,amount_cents,severity,rules}]（金额最大的 3 笔）。预演即时计算。
-GET /api/dataset/scan-preview/hits?rule=&level=&page=&page_size= -> 与 risk-hits 同形。
-Problem JSON {type,title,status,detail,cycle?:string[]} for 422/409/404, validation errors normalized.
 
-## Persistence/behavior
-SQLite WAL; fixed seed; generated anomalies. R1 >=50000000 cents; R2 HIGH >=20000000; R3 >=3 TRANSFER same account/day each 4500000<=cents<5000000; R4 >=8 same account in inclusive 10min window, mark all participating. T4 scans whole account histories, batched progress, atomically publishes hits only SUCCESS. One active run. Dataset reset retains historical hit fields; all data needed for past reports must be snapshot or stored with hits. Interrupted runs failed on restart; pending tasks skipped.
-TIME_SCALE env default 1; elapsed fields logical ms (perf_counter / scale) for test speed. Execution uses same bottom_levels priority and lexicographic ties as planner. Failure halfway. Async jitter deterministic per run optional, preserve bounded timeouts. Use stdlib StreamingResponse SSE, no reliance on newly introduced SSE APIs.
+| 请求 | 输入或输出 |
+| --- | --- |
+| `GET /api/health` | `{status:'ok',service:'FinBatch Workbench'}` |
+| `GET /api/tasks` | `{tasks:TaskDTO[]}` |
+| `PUT /api/tasks` | 输入与输出均为 `{tasks:TaskDTO[]}` |
+| `GET /api/dataset/summary` | `DatasetSummary` |
+| `POST /api/dataset/reset` | 输入 `{size:100..50000,seed:0..2147483647}`；输出 `DatasetSummary` |
+| `POST /api/schedule/evaluate` | 输入 `EvaluateRequest`；输出排期 |
+| `POST /api/runs` | 输入 `EvaluateRequest`；返回 `202 {run_id}` |
+| `GET /api/runs` | `{items:RunSnapshot[]}`，最近 100 次运行 |
+| `GET /api/runs/{id}` | `RunSnapshot` |
+| `GET /api/runs/{id}/risk-report` | `{run_id,...RiskSummary}` |
+| `GET /api/runs/{id}/risk-hits` | 分页命中明细 |
+| `GET /api/dataset/scan-preview` | `{run_id:null,preview:true,...RiskSummary}` |
+| `GET /api/dataset/scan-preview/hits` | 分页预演命中明细 |
+
+`TaskDTO`：`{id,name,duration_ms,deps:string[],duration_mode:'FIXED'|'DYNAMIC'}`。
+
+`EvaluateRequest`：`{tasks?:TaskDTO[],max_workers?:1..32,fail_task_id?:string|null,fail_type?:'EXCEPTION'|'TIMEOUT'|'DATA'|'OOM',fail_at?:0..99}`。默认并发 2、故障类型 EXCEPTION、触发进度 50；省略 `tasks` 时读取保存的默认配置。
+
+`DatasetSummary`：`{size,seed,account_count,total_amount_cents,transactions_by_type:{BUY,SELL,TRANSFER},accounts_by_risk:{LOW,MEDIUM,HIGH}}`。
+
+`RunSnapshot`：`{id,status,max_workers,fail_task_id,fault,started_at,finished_at,actual_ms,plan,config_snapshot,dataset,tasks,seq,summary}`。`summary` 按五种任务状态计数；每个运行任务包含 `{id,name,status,actual_start_ms,actual_end_ms,error,result,progress,total_batches,worker}`。T4 的 `progress` 表示已完成批数。
+
+`RiskSummary`：`{scanned,hit_count,hit_transactions,risk_amount_cents,affected_accounts,by_rule,by_severity,amount_by_severity,by_type,top_accounts,accounts_by_amount,largest,rules}`。规则项为 `{rule,name,severity,score,count}`；金额最大的 3 笔位于 `largest`，命中笔数最多与命中金额最高的各 5 个账户分别位于 `top_accounts` 与 `accounts_by_amount`。同一笔交易可命中多条规则。
+
+分页参数为 `rule=R1..R4`、`level=HIGH|MEDIUM`、`page>=1`、`page_size=1..100`；默认第一页、每页 8 条。输出 `{items,total,page,page_size}`，命中项包含完整交易字段与 `rules/score/severity`。
+
+预演对当前数据运行同一套扫描规则，结果按数据量和种子缓存。正式报告按 T4 的成功状态统计已扫描数量。
+
+错误统一为 `application/problem+json`：`{type,title,status,detail,cycle?}`，参数或依赖错误 422、运行冲突 409、资源不存在 404。
+
+## 实时事件
+
+`GET /api/runs/{id}/events` 使用 SSE，事件类型为 `snapshot / task.updated / progress / run.completed`，`id` 为递增 `seq`，`data` 为完整 `RunSnapshot`。
+
+事件随快照持久化，重连按 `Last-Event-ID` 补读；连接空闲时每 15 秒发送心跳。前端在三次连续连接错误后改用 500 ms 轮询，在终态关闭实时连接。
+
+## 数据与时间
+
+金额统一为整数分。SQLite 启用 WAL；固定种子生成演示流水。T4 规则读取完整账户历史：R1 单笔至少 50,000,000 分；R2 高风险账户单笔至少 20,000,000 分；R3 同账户同日至少三笔 `[4,500,000,5,000,000)` 分转账；R4 同账户闭区间十分钟内至少八笔，标记全部参与交易。
+
+T4 成功状态、事件与命中记录在同一事务提交；历史命中保存完整交易字段，重建当前数据保留历史报告。启动恢复和正常关闭将中断任务置为失败、待运行任务置为跳过。
+
+`TIME_SCALE` 默认 1，必须为正有限数。执行耗时引入按运行 ID 和任务 ID 确定的抖动；`actual_ms` 等时间字段按 `perf_counter / TIME_SCALE` 换算为逻辑毫秒。异步执行使用 `asyncio` 等待，扫描经线程适配运行。

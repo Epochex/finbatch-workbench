@@ -1,5 +1,7 @@
 # FINBATCH / 金融日终风控调度工作台
 
+基于 Python DAG 调度、异步执行和 SQLite 的金融日终风控项目。
+
 ![工作台](docs/screenshots/workbench.png)
 
 | 节点下钻 | 数字溯源 |
@@ -8,9 +10,9 @@
 | 时间轴回放 | 故障注入 |
 | ![时间轴回放](docs/screenshots/replay.png) | ![故障注入](docs/screenshots/fault-dialog.png) |
 
-六个相互依赖的日终任务，在同一屏完成参数编辑、调度预演、实时执行、故障熔断与风控明细查看。界面以电光黄、黑灰网格、建筑式连线和大数字呈现时间与数据。
+公开仓库：[Epochex/finbatch-workbench](https://github.com/Epochex/finbatch-workbench) · 在线演示：[GitHub Pages](https://epochex.github.io/finbatch-workbench/) · [CI/CD](https://github.com/Epochex/finbatch-workbench/actions/workflows/ci.yml)
 
-## 启动
+## 本地启动
 
 安装 **Python 3.11+**，在项目根目录执行：
 
@@ -18,20 +20,7 @@
 python start.py
 ```
 
-打开 **http://127.0.0.1:8000**。首次运行创建独立虚拟环境、安装依赖、初始化 SQLite 并生成 3,000 笔流水。前端构建产物与本地字体已随项目提供。
-
-本机 Windows / Python 3.11 从交付 ZIP 解压、新建虚拟环境实测：**28.37 秒可打开工作台，32.37 秒完成首次真实执行与结果校验**。原始结果见 [zip-start.json](docs/zip-start.json)。
-
-也可以逐步启动：
-
-```powershell
-cd backend
-python -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
-.venv\Scripts\python -m app
-```
-
-macOS / Linux 将以上 `.venv\Scripts\python` 换为 `.venv/bin/python`。数据保存在 `backend/data/finbatch.db`；使用一个后端进程运行。
+打开 **http://127.0.0.1:8000**。首次启动会创建虚拟环境、安装依赖、初始化 SQLite 并生成 3,000 笔演示流水。前端构建产物与字体随项目提供。
 
 ## 三分钟演示
 
@@ -50,20 +39,18 @@ macOS / Linux 将以上 `.venv\Scripts\python` 换为 `.venv/bin/python`。数�
 
 快捷键：`Ctrl+Enter` 执行右下角主操作，`H` 打开运行档案，`Backspace` 返回下钻 / 溯源的上一层，`Esc` 关闭详情。
 
-## 实现
+## 运行方式
 
-- **调度**：纯 Python DAG 校验、带闭环路径的 DFS、CPM、bottom-level 优先的确定性列表调度；显式分配 worker，区分依赖关键路径和资源约束链。
-- **执行**：单写入者异步状态机；全传递闭包熔断；任务超时；独立故障包装器；单活跃批次。
-- **数据**：SQLite WAL、整数分金额、固定种子造数；T4 真实计算大额、高风险账户、拆分转账、十分钟滑窗规则。规则阈值是本项目的业务演示配置。
-- **结果**：T4 成功状态、命中记录与事件在同一事务提交。历史命中保存完整交易字段，重建数据不改变历史报告。
-- **实时**：持久化递增事件序号；SSE 断线按 Last-Event-ID 补读、15 秒心跳；三次连续连接错误后切换 500 ms 轮询，终态关闭连接。
-- **前端**：React + TypeScript + SVG，无 UI 库。单一主操作按阶段切换（评估 → 执行 → 再次执行），引导条说明下一步；节点详情支持多层下钻，关键数字支持公式溯源与界面指示线。桌面三栏、手机纵向布局；键盘操作、文本与符号状态、减少动态效果偏好、本地字体。
+| 方式 | 执行与存储 |
+| --- | --- |
+| 本地 Python | FastAPI 提供接口，异步执行器推进状态，SQLite 保存流水、事件与历史，SSE 推送实时更新。 |
+| 浏览器 Python | 站点自带 Pyodide，在共享 Worker 中运行同一套 Python 调度、规则、执行器与 SQLite，IndexedDB 保存浏览器档案。 |
 
-算法推导见 [docs/algorithm.md](docs/algorithm.md)，设计与协作记录见 [DESIGN.md](DESIGN.md)、[docs/ai-log.md](docs/ai-log.md)。[演示视频](docs/demo.webm) 与 [验收记录](docs/verification.md) 随项目提供。接口可直接查看 [OpenAPI 文档](http://127.0.0.1:8000/docs)。
+两种方式共用 React 界面与领域逻辑。公开演示随测试通过后的构建发布，部署流程见 [docs/deployment.md](docs/deployment.md)。
 
 ## 开发与验证
 
-Python：
+后端（先运行一次 `python start.py` 创建环境）：
 
 ```powershell
 cd backend
@@ -73,23 +60,21 @@ cd backend
 .venv\Scripts\python -m mypy --strict app/domain
 ```
 
-前端需要 **Node.js 20.19+ 或 22.12+**：
+macOS / Linux 将 `.venv\Scripts\python` 换为 `.venv/bin/python`。前端使用 **Node.js 24**：
 
 ```powershell
 cd frontend
 npm ci
+npm test
+npm run typecheck
+npm run build
 npm run dev
 ```
 
-开发界面 http://127.0.0.1:5173，API 代理到 8000；设置环境变量 `API_TARGET`（如 `http://127.0.0.1:8001`）可指向其他端口的后端。验证与构建使用 `npm test`、`npm run typecheck`、`npm run build`。重新构建后由后端直接提供 `frontend/dist`。
+开发界面为 http://127.0.0.1:5173，API 默认代理到 8000；`API_TARGET` 可指定其他后端地址。后端直接提供 `frontend/dist` 构建产物。
 
-`DB_PATH`、`HOST`、`PORT` 可通过环境变量配置；`TIME_SCALE=0.01` 用于加速测试，计时字段仍输出归一化的逻辑毫秒。默认执行引入按运行 ID 确定的小幅耗时抖动，实际偏差在时间轴右端显示。
+公网构建与浏览器回归：`npm run build:pages`、`npx playwright install chromium --only-shell`、`npm run test:browser`。完整流程见 [部署说明](docs/deployment.md)。
 
-Docker：
+本地数据库位于 `backend/data/finbatch.db`，后端使用单进程；`DB_PATH`、`HOST`、`PORT` 可配置路径与监听地址，`TIME_SCALE` 可缩放测试执行时间，输出仍采用逻辑毫秒。
 
-```text
-docker build -t finbatch .
-docker run --rm -p 8000:8000 -v finbatch-data:/app/backend/data finbatch
-```
-
-GitHub Actions 包含后端测试、静态检查与前端测试、类型检查、构建。前端 `dist` 随交付保留，使评审启动只需 Python。
+版本记录见 [CHANGELOG.md](CHANGELOG.md)；算法、接口和验证材料见 [docs/algorithm.md](docs/algorithm.md)、[docs/contract.md](docs/contract.md)、[docs/verification.md](docs/verification.md)。设计说明见 [DESIGN.md](DESIGN.md)，实际发现与修正见 [docs/ai-log.md](docs/ai-log.md)。
