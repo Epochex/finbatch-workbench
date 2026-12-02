@@ -6,6 +6,9 @@ from ..domain.faults import Fault
 from ..domain.models import TaskSpec
 from ..domain.planner import MAX_WORKERS
 
+# 数据量上限：滑条覆盖 100–5,000，界面可自定义输入更大的值
+DATASET_MAX = 50_000
+
 
 class TaskDTO(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -60,5 +63,5 @@ class EvaluateRequest(BaseModel):
 
 class DatasetRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    size: int = Field(default=3000, ge=100, le=5000, strict=True)
+    size: int = Field(default=3000, ge=100, le=DATASET_MAX, strict=True)
     seed: int = Field(default=42, ge=0, le=2147483647, strict=True)

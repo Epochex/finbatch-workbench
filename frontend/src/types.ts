@@ -98,6 +98,9 @@ export type Report = {
   preview?: boolean;
   by_type?: Record<string, number>;
   top_accounts?: TopAccount[];
+  accounts_by_amount?: TopAccount[];
+  amount_by_severity?: Record<string, number>;
+  largest?: { txn_id: string; account_id: string; amount_cents: number; severity: string; rules: string[] }[];
   scanned: number;
   hit_count: number;
   hit_transactions: number;

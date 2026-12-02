@@ -164,3 +164,12 @@ def test_custom_concurrency_beyond_slider(client):
     wide = client.post("/api/schedule/evaluate", json={"max_workers": 12}).json()
     assert wide["parallel_ms"] == client.post("/api/schedule/evaluate", json={"max_workers": 6}).json()["parallel_ms"]
     assert client.post("/api/schedule/evaluate", json={"max_workers": 32}).status_code == 200
+
+
+def test_amount_breakdown_adds_up(client):
+    r = client.get("/api/dataset/scan-preview").json()
+    assert sum(r["amount_by_severity"].values()) == r["risk_amount_cents"]
+    assert r["largest"][0]["amount_cents"] >= r["largest"][-1]["amount_cents"]
+    if r["affected_accounts"] <= 5:
+        assert sum(a["amount_cents"] for a in r["accounts_by_amount"]) == r["risk_amount_cents"]
+    assert client.post("/api/dataset/reset", json={"size": 50_001}).status_code == 422

@@ -65,7 +65,7 @@ export function explain(key: string, w: Workbench, run: Workbench["run"]): Expla
   const nodeSrc = (t: string) => [`node:${t}`, `row:${t}`];
   const r = run ? w.report : w.preview;
 
-  if (!p && !["hits", "amount", "accounts", "sev", "rows", "actual", "progress"].includes(kind)) return null;
+  if (!p && !["hits", "amount", "amount-acct", "accounts", "sev", "rows", "actual", "progress"].includes(kind)) return null;
 
   switch (kind) {
     case "parallel": {
@@ -85,7 +85,7 @@ export function explain(key: string, w: Workbench, run: Workbench["run"]): Expla
         })),
         note: (
           <>
-            在 {workers} 个并发槽位下逐步模拟排程，最后一个任务结束即整批结束。被熔断跳过的任务不占用时间。
+            在 {workers} 个并发槽位下逐步模拟排程，最后一个任务结束即整批结束。被熔断跳过的任务耗时计 0。
           </>
         ),
       };
@@ -103,7 +103,7 @@ export function explain(key: string, w: Workbench, run: Workbench["run"]): Expla
           src: [`param:${t.id}`],
           trace: `dur:${t.id}`,
         })),
-        note: "假设只有 1 个槽位、所有任务排成一列时的总耗时，是计算并行收益的基准。",
+        note: "1 个槽位、所有任务排成一列时的总耗时，是计算并行收益的基准。",
       };
     case "dur": {
       const t = pm.get(id);
@@ -121,7 +121,7 @@ export function explain(key: string, w: Workbench, run: Workbench["run"]): Expla
             { op: "=", label: "批次数（向上取整）", value: `${batches} 批`, src: [`param:${id}`] },
             { op: "×", label: "单批耗时", sub: "固定", value: "120 ms" },
           ],
-          note: "T4 的耗时随数据量变化，切换数据量会自动重算，不能手工修改。",
+          note: "T4 的耗时由数据量推导，切换数据量即自动重算。",
         };
       }
       return {
@@ -171,7 +171,7 @@ export function explain(key: string, w: Workbench, run: Workbench["run"]): Expla
                 trace: `end:${d}`,
                 mark: i === 0,
               }))
-            : [{ label: "无上游", sub: "批次开始即就绪", value: "0 ms" }]),
+            : [{ label: "起始任务", sub: "批次开始即就绪", value: "0 ms" }]),
           { op: "+", label: "等待槽位", value: ms(t.resource_wait_ms), src: [`row:${id}`], trace: `wait:${id}` },
         ],
         note: ready + t.resource_wait_ms === t.start_ms ? undefined : "注：存在并列就绪任务时，按剩余链路长度排定先后。",
@@ -223,7 +223,7 @@ export function explain(key: string, w: Workbench, run: Workbench["run"]): Expla
           { label: "最晚开始 LS", value: ms(t.ls), src: [`row:${id}`], trace: `ls:${id}` },
           { op: "−", label: "最早开始 ES", value: ms(t.es), src: [`row:${id}`], trace: `es:${id}` },
         ],
-        note: t.slack_ms ? `可推迟 ${ms(t.slack_ms)} 而不延误整批。` : "浮动为 0，即在关键路径上。",
+        note: t.slack_ms ? `可推迟 ${ms(t.slack_ms)}，整批完成时刻保持不变。` : "浮动为 0，即在关键路径上。",
       };
     }
     case "es": {
@@ -233,7 +233,7 @@ export function explain(key: string, w: Workbench, run: Workbench["run"]): Expla
       return {
         title: `${id} 最早开始 ES`,
         value: ms(t.es),
-        formula: "= max( 上游最早结束 EF )，不考虑槽位",
+        formula: "= max( 上游最早结束 EF )（槽位充足时）",
         terms: deps.length
           ? deps.map((d, i) => ({
               op: i ? "" : "max",
@@ -296,7 +296,7 @@ export function explain(key: string, w: Workbench, run: Workbench["run"]): Expla
       return {
         title: "依赖下界",
         value: ms(p!.dependency_ms),
-        formula: "= Σ 关键路径上各任务耗时（槽位无限时的最短工期）",
+        formula: "= Σ 关键路径上各任务耗时（槽位充足时的最短工期）",
         terms: p!.critical_path.map((c, i) => ({
           op: i ? "+" : "",
           label: `${c} ${name(c)}`,
@@ -304,7 +304,7 @@ export function explain(key: string, w: Workbench, run: Workbench["run"]): Expla
           src: nodeSrc(c),
           trace: `dur:${c}`,
         })),
-        note: "并发再高，整批也不可能比这条链更快。",
+        note: "这条链决定整批的最短工期：缩短链上的任务，整批才会更早完成。",
       };
     case "saving": {
       const s = (1 - p!.parallel_ms / p!.serial_ms) * 100;
@@ -349,7 +349,7 @@ export function explain(key: string, w: Workbench, run: Workbench["run"]): Expla
             node: s,
           })),
         ],
-        note: `${p!.impact.unaffected.join("、") || "无"} 不依赖 ${f}，照常执行。`,
+        note: `${p!.impact.unaffected.join("、") || "—"} 与 ${f} 相互独立，照常执行。`,
       };
     }
     case "actual": {
@@ -453,7 +453,7 @@ export function explain(key: string, w: Workbench, run: Workbench["run"]): Expla
         note:
           sum > r.hit_transactions
             ? `各规则合计 ${sum} 笔 > 命中 ${r.hit_transactions} 笔：有 ${sum - r.hit_transactions} 次重复命中（同一笔交易命中多条规则）。`
-            : `各规则合计 ${sum} 笔，与命中数一致：本批没有交易同时命中多条规则。`,
+            : `各规则合计 ${sum} 笔，与命中数一致：每笔交易各命中一条规则。`,
       };
     }
     case "sev": {
@@ -462,7 +462,7 @@ export function explain(key: string, w: Workbench, run: Workbench["run"]): Expla
       return {
         title: high ? "高风险交易" : "中风险交易",
         value: `${r.by_severity[id] ?? 0} 笔`,
-        formula: high ? "= 命中 R2 或 R3 任一条的交易" : "= 只命中 R1 / R4 的交易",
+        formula: high ? "= 命中 R2 或 R3 任一条的交易" : "= 命中 R1 / R4 且等级为中的交易",
         terms: r.rules
           .filter((x) => (x.severity === "HIGH") === high)
           .map((x, i) => ({
@@ -486,18 +486,88 @@ export function explain(key: string, w: Workbench, run: Workbench["run"]): Expla
           { op: "→", label: "按账户去重", sub: "见明细表「账户」列", value: `${r.affected_accounts} 个`, src: ["col:account"] },
         ],
       };
-    case "amount":
+    case "amount": {
       if (!r) return null;
+      const total = r.risk_amount_cents || 1;
+      const sev = r.amount_by_severity ?? {};
+      const share = (c: number) => `${((c / total) * 100).toFixed(1)}%`;
+      const big = r.largest ?? [];
+      const top = big[0];
       return {
         title: "命中金额合计",
         value: money(r.risk_amount_cents),
-        formula: "= Σ 命中交易的金额",
+        formula: "= Σ 命中交易金额 = 高风险金额 + 中风险金额",
         terms: [
-          { label: "命中交易", value: `${number(r.hit_transactions)} 笔`, src: ["num:hits"], trace: "hits" },
-          { op: "Σ", label: "金额列求和", sub: "见明细表「金额」列", value: money(r.risk_amount_cents), src: ["col:amount"] },
+          {
+            label: "高风险交易",
+            sub: `${r.by_severity.HIGH ?? 0} 笔 · 占 ${share(sev.HIGH ?? 0)}`,
+            value: money(sev.HIGH ?? 0),
+            src: ["num:sev:HIGH"],
+            trace: "sev:HIGH",
+            mark: (sev.HIGH ?? 0) >= (sev.MEDIUM ?? 0),
+          },
+          {
+            op: "+",
+            label: "中风险交易",
+            sub: `${r.by_severity.MEDIUM ?? 0} 笔 · 占 ${share(sev.MEDIUM ?? 0)}`,
+            value: money(sev.MEDIUM ?? 0),
+            src: ["num:sev:MEDIUM"],
+            trace: "sev:MEDIUM",
+            mark: (sev.MEDIUM ?? 0) > (sev.HIGH ?? 0),
+          },
+          {
+            op: "≡",
+            label: "按账户拆分",
+            sub: `${r.affected_accounts} 个账户分别求和`,
+            value: money(r.risk_amount_cents),
+            src: ["col:account"],
+            trace: "amount-acct",
+          },
+          ...big.map((h, i) => ({
+            op: i ? "" : "⊃",
+            label: <span className="mono">{h.txn_id}</span>,
+            sub: `${i ? "" : "金额最大的交易 · "}${h.account_id} · ${h.rules.join(" ")}`,
+            value: money(h.amount_cents),
+            src: [`txn:${h.txn_id}`, ...h.rules.map((x) => `rule:${x}`)],
+          })),
         ],
-        note: "命中金额表示需要复核的资金规模，不代表已发生损失。",
+        note: top ? (
+          <>
+            金额最大的一笔 {money(top.amount_cents)}（{top.rules.join("、")}）占合计 {share(top.amount_cents)}；前{" "}
+            {big.length} 笔合计 {share(big.reduce((a, h) => a + h.amount_cents, 0))}。合计即本批待复核的资金规模。
+          </>
+        ) : (
+          "合计即本批待复核的资金规模。"
+        ),
       };
+    }
+    case "amount-acct": {
+      if (!r) return null;
+      const list = r.accounts_by_amount ?? [];
+      const listed = list.reduce((a, x) => a + x.amount_cents, 0);
+      const restN = r.affected_accounts - list.length;
+      return {
+        title: "命中金额 · 按账户",
+        value: money(r.risk_amount_cents),
+        formula: "= Σ 每个账户的命中金额",
+        terms: [
+          ...list.map((a, i) => ({
+            op: i ? "+" : "",
+            label: <span className="mono">{a.account_id}</span>,
+            sub: `${a.count} 笔 · ${a.rules.join(" ")}${a.risk_level === "HIGH" ? " · 高风险户" : ""}`,
+            value: money(a.amount_cents),
+            src: [`acct:${a.account_id}`],
+            mark: i === 0,
+          })),
+          ...(restN > 0
+            ? [{ op: "+", label: `其余 ${restN} 个账户`, value: money(r.risk_amount_cents - listed) }]
+            : []),
+        ],
+        note: list[0]
+          ? `${list[0].account_id} 贡献 ${((list[0].amount_cents / (r.risk_amount_cents || 1)) * 100).toFixed(1)}% 的命中金额，是优先复核对象。`
+          : undefined,
+      };
+    }
   }
   return null;
 }
@@ -562,7 +632,7 @@ export function TracePanel({
         ))}
       </nav>
       {!ex ? (
-        <p className="insp-note">当前状态下这个数字还没有可追溯的数据，完成评估或执行后再试。</p>
+        <p className="insp-note">完成调度评估或执行后，这里展开这个数字的计算过程。</p>
       ) : (
         <div className="drill-body" key={key}>
           <div className="trace-head" ref={head}>
@@ -606,10 +676,14 @@ export function TracePanel({
   );
 }
 
-/* ---------------- 指示线覆盖层 ---------------- */
+/* ---------------- 指示线覆盖层 ----------------
+ * 走线规则：从溯源项的外侧边出线 → 进入面板旁的竖向走廊 → 在目标的垂直中线处水平接到目标近侧边。
+ * 线只在面板外的空隙里竖走，避免穿过面板内容；多条线在走廊里错开 6 px。
+ * 页面在 2K / 4K 下整体 zoom，测量值是缩放后的屏幕坐标，绘制前统一除以 zoom。 */
 type Box = { x: number; y: number; w: number; h: number };
+type Geo = { a: Box; p: Box; bs: Box[]; vw: number; vh: number; z: number };
 export function PointerLayer({ from, src }: { from: Element | null; src: string[] }) {
-  const [geo, setGeo] = useState<{ a: Box; bs: Box[]; vw: number; vh: number } | null>(null);
+  const [geo, setGeo] = useState<Geo | null>(null);
   const sig = src.join(" ");
   useEffect(() => {
     if (!from || !src.length) {
@@ -621,6 +695,7 @@ export function PointerLayer({ from, src }: { from: Element | null; src: string[
       (e) => !e.closest(".trace-panel") && e !== from && !from.contains(e),
     );
     els.forEach((e) => e.classList.add("traced"));
+    const panel = from.closest(".trace-panel") ?? from;
     let frame = 0;
     const box = (r: DOMRect): Box => ({ x: r.left, y: r.top, w: r.width, h: r.height });
     const measure = () => {
@@ -628,9 +703,11 @@ export function PointerLayer({ from, src }: { from: Element | null; src: string[
       frame = requestAnimationFrame(() =>
         setGeo({
           a: box(from.getBoundingClientRect()),
+          p: box(panel.getBoundingClientRect()),
           bs: els.map((e) => box(e.getBoundingClientRect())).filter((b) => b.w > 0),
           vw: window.innerWidth,
           vh: window.innerHeight,
+          z: parseFloat(getComputedStyle(document.documentElement).zoom) || 1,
         }),
       );
     };
@@ -646,42 +723,46 @@ export function PointerLayer({ from, src }: { from: Element | null; src: string[
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [from, sig]);
   if (!geo || !geo.bs.length) return null;
-  const { a, vw, vh } = geo;
-  const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+  const { a, p, vw, vh, z } = geo;
+  const k = (v: number) => +(v / z).toFixed(1);
+  const sy = a.y + a.h / 2;
   return (
-    <svg className="pointer-layer" width={vw} height={vh} aria-hidden="true">
+    <svg className="pointer-layer" width={k(vw)} height={k(vh)} aria-hidden="true">
       {geo.bs.map((b, i) => {
         const off = b.y + b.h < 0 || b.y > vh;
-        const by = clamp(b.y + b.h / 2, 14, vh - 14);
-        let d: string, ex: number, ey: number;
-        if (b.x + b.w < a.x) {
-          // 从左侧出线，沿栏间空隙竖走，再水平接到目标右缘
-          const sx = a.x, sy = a.y + a.h / 2;
-          const mx = Math.max(b.x + b.w + 6, sx - 14);
-          ex = off ? mx : b.x + b.w + 3;
-          ey = off ? (b.y < 0 ? 14 : vh - 14) : by;
-          d = `M${sx} ${sy}H${mx}V${ey}H${ex}`;
-        } else if (b.x > a.x + a.w) {
-          const sx = a.x + a.w, sy = a.y + a.h / 2;
-          ex = b.x - 3;
-          ey = by;
-          const mx = sx + Math.max(16, (ex - sx) * 0.5);
-          d = `M${sx} ${sy}H${mx}V${ey}H${ex}`;
+        const right = b.x >= p.x + p.w;
+        const sx = right ? a.x + a.w : a.x;
+        const gx = right ? Math.min(vw - 6, p.x + p.w + 12 + i * 6) : Math.max(6, p.x - 12 - i * 6);
+        let ex: number, ey: number, d: string;
+        if (off) {
+          ex = gx;
+          ey = b.y < 0 ? 16 : vh - 16;
+          d = `M${k(sx)} ${k(sy)}H${k(gx)}V${k(ey)}`;
+        } else if (b.x >= p.x - 1 && b.x + b.w <= p.x + p.w + 1) {
+          // 目标与面板同一栏（如面板下方的风控摘要）：沿走廊到目标上 / 下方的行间空隙，再横移到目标正上 / 下方落下，不压住同行标签
+          const below = b.y > sy;
+          const lane = below ? b.y - 8 : b.y + b.h + 8;
+          ex = b.x + b.w / 2;
+          ey = below ? b.y - 3 : b.y + b.h + 3;
+          d = `M${k(sx)} ${k(sy)}H${k(gx)}V${k(lane)}H${k(ex)}V${k(ey)}`;
+        } else if (b.x < gx && gx < b.x + b.w) {
+          // 目标横跨走廊（窄屏时面板与目标上下堆叠）：竖线直接落到目标上 / 下边
+          ex = gx;
+          ey = b.y > sy ? b.y - 4 : b.y + b.h + 4;
+          d = `M${k(sx)} ${k(sy)}H${k(gx)}V${k(ey)}`;
         } else {
-          const below = b.y > a.y;
-          const sx = a.x + a.w / 2, sy = below ? a.y + a.h : a.y;
-          ex = clamp(b.x + b.w / 2, 8, vw - 8);
-          ey = off ? by : below ? b.y - 3 : b.y + b.h + 3;
-          const my = (sy + ey) / 2;
-          d = `M${sx} ${sy}V${my}H${ex}V${ey}`;
+          ex = b.x + b.w <= gx ? b.x + b.w + 4 : b.x - 4;
+          ey = b.y + b.h / 2;
+          d = `M${k(sx)} ${k(sy)}H${k(gx)}V${k(ey)}H${k(ex)}`;
         }
+        const leftHalf = ex < vw / 2;
         return (
           <g key={i}>
-            {!off && <rect className="pl-box" x={b.x - 3} y={b.y - 3} width={b.w + 6} height={b.h + 6} />}
+            {!off && <rect className="pl-box" x={k(b.x - 3)} y={k(b.y - 3)} width={k(b.w + 6)} height={k(b.h + 6)} />}
             <path className="pl-line" d={d} />
-            <rect className="pl-end" x={ex - 3.5} y={ey - 3.5} width="7" height="7" />
+            <rect className="pl-end" x={k(ex) - 3.5} y={k(ey) - 3.5} width="7" height="7" />
             {off && (
-              <text className="pl-off" x={ex - 8} y={ey + 4} textAnchor="end">
+              <text className="pl-off" x={k(ex) + (leftHalf ? 10 : -10)} y={k(ey) + 4} textAnchor={leftHalf ? "start" : "end"}>
                 {b.y < 0 ? "↑ 在上方" : "↓ 在下方"} · 点击定位
               </text>
             )}

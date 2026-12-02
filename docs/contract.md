@@ -20,7 +20,7 @@ TaskRun {id,name,status,actual_start_ms:number|null,actual_end_ms:number|null,er
 GET /api/runs/{id}/events SSE: event snapshot/task.updated/run.completed/progress, id seq, data is FULL RunSnapshot for every event. Subscription before snapshot; durable seq; Last-Event-ID replay; heartbeat. Frontend closes at completion and falls back to polling after 3 errors.
 GET /api/runs/{id}/risk-report -> {status:'PENDING'|'READY'|'UNAVAILABLE',scanned,hit_count,total_amount_cents,by_rule:{R1,R2,R3,R4},by_level:{MEDIUM,HIGH},rules:[{code,name,description,severity}]}.
 GET /api/runs/{id}/risk-hits?rule=&level=&page=1&page_size=8 -> {items:[{txn_id,account_id,txn_type,amount_cents,risk_level,trade_time,rules:string[],score,severity}],total,page,page_size}.
-GET /api/dataset/scan-preview -> Dry-Run 风控预演，与 risk-report 同形，另含 preview:true；报告均含 by_type:{BUY,SELL,TRANSFER} 与 top_accounts:[{account_id,risk_level,count,amount_cents,rules}]。不落库。
+GET /api/dataset/scan-preview -> Dry-Run 风控预演，与 risk-report 同形，另含 preview:true；报告均含 by_type:{BUY,SELL,TRANSFER} 与 top_accounts:[{account_id,risk_level,count,amount_cents,rules}]、accounts_by_amount（按命中金额排序的前 5 个账户）、amount_by_severity:{HIGH,MEDIUM}（分等级命中金额，两项之和等于 risk_amount_cents）、largest:[{txn_id,account_id,amount_cents,severity,rules}]（金额最大的 3 笔）。预演即时计算。
 GET /api/dataset/scan-preview/hits?rule=&level=&page=&page_size= -> 与 risk-hits 同形。
 Problem JSON {type,title,status,detail,cycle?:string[]} for 422/409/404, validation errors normalized.
 

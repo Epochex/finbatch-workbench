@@ -139,7 +139,7 @@ function GuideBar({ phase, w }: { phase: Phase; w: Workbench }) {
     ),
     ready: p?.impact.fail_task ? (
       <>
-        故障预演就绪：{p.impact.fail_task} 失败后将跳过 {p.impact.skipped.join("、") || "无"}。点击 <b>启动执行</b> 验证熔断。
+        故障预演就绪：{p.impact.fail_task} 失败{p.impact.skipped.length ? ` 后将跳过 ${p.impact.skipped.join("、")}` : "，影响范围限于自身"}。点击 <b>启动执行</b> 验证熔断。
       </>
     ) : (
       <>
@@ -154,7 +154,7 @@ function GuideBar({ phase, w }: { phase: Phase; w: Workbench }) {
     done:
       w.run?.status === "FAILED" ? (
         <>
-          批次失败：{ids("FAILED")} 失败，{ids("SKIPPED") || "无任务"} 已熔断跳过，其余分支正常完成，实际 <b><Num k="actual">{ms(w.run.actual_ms)}</Num></b>。
+          批次失败：{ids("FAILED")} 失败，{ids("SKIPPED") ? `${ids("SKIPPED")} 已熔断跳过，` : ""}其余分支正常完成，实际 <b><Num k="actual">{ms(w.run.actual_ms)}</Num></b>。
         </>
       ) : (
         <>
@@ -223,6 +223,7 @@ function Params({ w, onSelect, openFault }: { w: Workbench; onSelect: (id: strin
           value={size}
           min={100}
           max={5000}
+          inputMax={50000}
           step={100}
           unit="笔"
           marks={[1000, 3000, 5000]}
@@ -262,7 +263,7 @@ function Params({ w, onSelect, openFault }: { w: Workbench; onSelect: (id: strin
         />
         <p className="note">
           {workers >= width
-            ? `依赖图最多 ${width} 个任务可同时就绪，并发超过 ${width} 不再缩短工期。`
+            ? `依赖图最多 ${width} 个任务可同时就绪，${width} 个槽位即达到最短工期。`
             : `低于图宽度 ${width}，部分就绪任务需排队等待槽位。`}
         </p>
       </div>
@@ -286,8 +287,8 @@ function Params({ w, onSelect, openFault }: { w: Workbench; onSelect: (id: strin
             </>
           ) : (
             <span>
-              未注入故障
-              <small>所有任务按计划正常执行</small>
+              正常模式
+              <small>所有任务按计划执行</small>
             </span>
           )}
           <Button icon="fault" disabled={locked} onClick={openFault} aria-haspopup="dialog">
@@ -397,7 +398,7 @@ function Metrics({ w, phase }: { w: Workbench; phase: Phase }) {
           <>
             <Ratio size="lg" value="0" total={w.tasks.length || 6} />
             <SegmentBar value={0} total={w.tasks.length || 6} label="已结束任务" />
-            <small className="aux">尚未执行</small>
+            <small className="aux">待执行</small>
           </>
         )}
       </div>
@@ -585,7 +586,7 @@ function Inspector({
     const end = pt?.end_ms;
     body =
       !pt || start == null || end == null ? (
-        <p className="insp-note">{pt?.will_skip ? "按当前故障设置，此节点预计被跳过，不会占用时间。" : "评估后才能拆解耗时。"}</p>
+        <p className="insp-note">{pt?.will_skip ? "按当前故障设置，此节点预计被熔断跳过，耗时计 0。" : "点击调度评估后，这里展开耗时拆解。"}</p>
       ) : (
         <>
           <div className="time-strip" aria-label="从批次开始到本任务结束的时间构成">
@@ -605,7 +606,7 @@ function Inspector({
                 等待上游
               </dt>
               <dd>{bind ? <Num k={"end:" + bind}>{ms(depReady)}</Num> : ms(depReady)}</dd>
-              <p>{bind ? <>由 <button className="inline-node" onClick={() => goNode(bind)}>{bind}</button> 最晚结束决定</> : "无上游，批次开始即可就绪"}</p>
+              <p>{bind ? <>由 <button className="inline-node" onClick={() => goNode(bind)}>{bind}</button> 最晚结束决定</> : "起始任务，批次开始即就绪"}</p>
             </div>
             <div>
               <dt>
@@ -613,7 +614,7 @@ function Inspector({
                 等待槽位
               </dt>
               <dd><Num k={"wait:" + id}>{ms(pt.resource_wait_ms)}</Num></dd>
-              <p>{pt.resource_wait_ms > 0 ? `上游已完成，但 ${w.workers} 个槽位都被占用` : "就绪即开工，没有排队"}</p>
+              <p>{pt.resource_wait_ms > 0 ? `上游已完成，等待 ${w.workers} 个槽位中出现空闲` : "就绪即开工"}</p>
             </div>
             <div>
               <dt>
@@ -631,7 +632,7 @@ function Inspector({
               <dd><Num k={"slack:" + id}>{ms(pt.slack_ms)}</Num></dd>
               <p>
                 {pt.slack_ms > 0
-                  ? `最多可推迟 ${ms(pt.slack_ms)} 而不影响整批完成`
+                  ? `可推迟 ${ms(pt.slack_ms)}，整批完成时刻保持不变`
                   : "零浮动：此任务每慢 1 ms，整批就晚 1 ms"}
               </p>
             </div>
@@ -677,7 +678,7 @@ function Inspector({
                   title={tmap.get(d)?.name}
                   summary={
                     <>
-                      {cyc ? "依赖成环，暂无排程" : `预计 ${pmap.get(d)?.end_ms != null ? `${number(pmap.get(d)!.end_ms!)} ms` : "—"} 结束`}
+                      {cyc ? "依赖成环，解环后排程" : `预计 ${pmap.get(d)?.end_ms != null ? `${number(pmap.get(d)!.end_ms!)} ms` : "—"} 结束`}
                       {d === bind && <b className="drill-flag">决定开工</b>}
                     </>
                   }
@@ -687,7 +688,7 @@ function Inspector({
               ))}
             </div>
           ) : (
-            <p className="insp-note">起始任务，没有上游。</p>
+            <p className="insp-note">起始任务，批次开始即就绪。</p>
           )}
         </div>
         <div className="insp-block">
@@ -699,14 +700,14 @@ function Inspector({
                   key={c.id}
                   code={c.id}
                   title={c.name}
-                  summary={cyc ? "依赖成环，暂无排程" : binding(c) === id ? <b className="drill-flag">本任务决定其开工</b> : "另有更晚的上游"}
+                  summary={cyc ? "依赖成环，解环后排程" : binding(c) === id ? <b className="drill-flag">本任务决定其开工</b> : "另有更晚的上游"}
                   onOpen={() => goNode(c.id)}
                   onHover={hover(c.id)}
                 />
               ))}
             </div>
           ) : (
-            <p className="insp-note">末端任务，没有下游。</p>
+            <p className="insp-note">末端任务，是整条链的出口。</p>
           )}
         </div>
         <div className="insp-block">
@@ -737,7 +738,7 @@ function Inspector({
   } else if (view === "run") {
     const dev = actual != null && rt?.status === "SUCCESS" ? ((actual - est) / est) * 100 : null;
     body = !rt ? (
-      <p className="insp-note">尚未执行。启动后这里实时显示开工时刻、槽位、批次进度与产出。</p>
+      <p className="insp-note">启动执行后，这里实时显示开工时刻、槽位、批次进度与产出。</p>
     ) : (
       <>
         <dl className="insp-grid">
@@ -807,12 +808,12 @@ function Inspector({
               ))}
             </div>
           ) : (
-            <p className="insp-note">没有下游任务，失败只影响自身。</p>
+            <p className="insp-note">末端任务，失败影响范围限于自身。</p>
           )}
         </div>
         <div className="insp-block">
-          <span className="insp-label">不受影响 · 继续执行</span>
-          {unaffected.length ? <Chain ids={unaffected} joined={false} /> : <p className="insp-note">无</p>}
+          <span className="insp-label">照常执行</span>
+          {unaffected.length ? <Chain ids={unaffected} joined={false} /> : <p className="insp-note">—</p>}
         </div>
         <Button
           icon="fault"
@@ -883,7 +884,7 @@ function Inspector({
               pt?.start_ms != null
                 ? `等上游 ${ms(depReady)} · 等槽位 ${ms(pt.resource_wait_ms)} · 执行 ${ms(est)}`
                 : cyc
-                  ? "依赖成环，无法排程"
+                  ? "依赖成环，解环后排程"
                   : "预计跳过"
             }
             onOpen={() => setView("time")}
@@ -900,7 +901,7 @@ function Inspector({
             summary={
               rt
                 ? `${label[rt.status]}${rt.worker != null ? ` · 槽位 W${rt.worker + 1}` : ""}${rt.total_batches ? ` · 批次 ${rt.progress}/${rt.total_batches}` : ""}`
-                : "尚未执行"
+                : "待执行"
             }
             tone={rt?.status === "FAILED" ? "red" : ""}
             onOpen={() => setView("run")}
@@ -908,7 +909,7 @@ function Inspector({
           <DrillRow
             code="04"
             title="故障推演"
-            summary={down.length ? `失败将跳过 ${down.join("、")}` : "失败不影响其他任务"}
+            summary={down.length ? `失败将跳过 ${down.join("、")}` : "失败影响范围限于自身"}
             onOpen={() => setView("impact")}
           />
           {t4ok && w.report && (
@@ -962,7 +963,7 @@ function Insights({ w }: { w: Workbench }) {
     <Section code="洞察" className="inspector" title="瓶颈在哪里">
       {w.cycle.length ? (
         <div className="insight warn">
-          <span className="insp-label">依赖成环 · 无法排程</span>
+          <span className="insp-label">依赖成环 · 解环后排程</span>
           <Chain ids={w.cycle} />
           <p>在拓扑图中点击环上任一节点，取消一条上游依赖后重新评估。</p>
         </div>
@@ -979,11 +980,11 @@ function Insights({ w }: { w: Workbench }) {
             <span className="insp-label">并发是否够用</span>
             {wait > 0 ? (
               <p>
-                共有 <b>{ms(wait)}</b> 资源等待：上游已完成，但没有空闲槽位。提高最大并发可缩短工期。
+                共有 <b>{ms(wait)}</b> 资源等待：上游已完成，任务在排队等待槽位。提高最大并发可缩短工期。
               </p>
             ) : (
               <p>
-                没有资源等待，工期已达到依赖下界。继续增加并发不会更快。
+                零资源等待，工期已达到依赖下界，当前并发即为最优配置。
               </p>
             )}
           </div>
@@ -991,7 +992,7 @@ function Insights({ w }: { w: Workbench }) {
             <div className="insight warn">
               <span className="insp-label">故障影响 · {p.impact.fail_task}</span>
               <p>
-                跳过 {p.impact.skipped.join("、") || "无"}；{p.impact.unaffected.join("、") || "无"} 不受影响，继续执行。
+                {p.impact.skipped.length ? `跳过 ${p.impact.skipped.join("、")}；` : ""}{p.impact.unaffected.join("、") || "—"} 照常执行。
               </p>
             </div>
           )}
@@ -1043,9 +1044,9 @@ function RiskBrief({ w, visible }: { w: Workbench; visible: boolean }) {
               <SegmentBar value={t4.progress} total={t4.total_batches} tone="accent" label="T4 扫描批次" />
             </>
           ) : t4?.status === "SKIPPED" ? (
-            <span>上游失败，T4 风控扫描已跳过，未产生结果。</span>
+            <span>上游失败，T4 风控扫描已熔断跳过。</span>
           ) : t4?.status === "FAILED" ? (
-            <span>T4 扫描失败，结果未提交。</span>
+            <span>T4 扫描失败，结果随之中止。</span>
           ) : (
             <span>执行完成后，T4 扫描出的命中交易会在这里汇总。</span>
           )}
@@ -1091,9 +1092,9 @@ function Results({ w, visible }: { w: Workbench; visible: boolean }) {
           <span className="hazard" aria-hidden="true" />
           <p>
             {t4?.status === "SKIPPED"
-              ? "本批次 T4 因上游失败被跳过，没有风控结果。"
+              ? "本批次 T4 因上游失败被熔断跳过，风控结果随之中止。"
               : t4?.status === "FAILED"
-                ? "本批次 T4 执行失败，命中记录未提交。"
+                ? "本批次 T4 执行失败，命中记录随之中止。"
                 : "完成一次执行后，这里展示 T4 对流水运行四条规则的命中统计与交易明细。"}
           </p>
         </div>
@@ -1104,11 +1105,11 @@ function Results({ w, visible }: { w: Workbench; visible: boolean }) {
             <span className="hazard" aria-hidden="true" />
             <p>
               <b>预演结果</b>
-              对当前 {number(r.scanned)} 笔流水运行与 T4 相同的四条规则即时得出，不落库、不生成批次；执行后以 T4 实际提交的结果为准。
+              对当前 {number(r.scanned)} 笔流水即时运行与 T4 相同的四条规则；启动执行后由 T4 正式产出并归档。
               {t4Lost && (
                 <>
                   {" "}
-                  <em>按当前故障设置，T4 将{t4Lost}，本次执行不会产出这些结果。</em>
+                  <em>按当前故障设置，T4 将{t4Lost}；以下为规则正常运行时的产出。</em>
                 </>
               )}
             </p>
@@ -1129,7 +1130,7 @@ function Results({ w, visible }: { w: Workbench; visible: boolean }) {
             <div className="stat-money">
               <span className="label">命中金额合计</span>
               <b><Num k="amount">{money(r.risk_amount_cents)}</Num></b>
-              <small>命中交易金额之和，不代表已发生损失</small>
+              <small>命中交易金额之和，即待复核资金规模</small>
             </div>
             <span className="label">按规则筛选 · 一笔可命中多条</span>
             <div className="rule-list" role="group" aria-label="按规则筛选">
@@ -1201,7 +1202,7 @@ function Results({ w, visible }: { w: Workbench; visible: boolean }) {
                 </thead>
                 <tbody>
                   {hits?.items.map((h) => (
-                    <tr key={h.txn_id}>
+                    <tr key={h.txn_id} data-src={"txn:" + h.txn_id}>
                       <td className="mono">{h.txn_id}</td>
                       <td className="mono">
                         {h.account_id}
@@ -1230,7 +1231,7 @@ function Results({ w, visible }: { w: Workbench; visible: boolean }) {
                   ))}
                 </tbody>
               </table>
-              {hits?.total === 0 && <p className="no-rows">当前筛选下没有命中交易</p>}
+              {hits?.total === 0 && <p className="no-rows">当前筛选结果为 0 笔</p>}
             </div>
             <div className="pager">
               <Button icon="left" aria-label="上一页" disabled={w.page <= 1} onClick={() => w.setPage(w.page - 1)} />
@@ -1269,11 +1270,11 @@ function Analysis({ r }: { r: NonNullable<Workbench["report"]> }) {
         </div>
         {(["TRANSFER", "BUY", "SELL"] as const).some((k) => !types[k]) && (
           <span className="type-zero">
-            无命中：
             {(["TRANSFER", "BUY", "SELL"] as const)
               .filter((k) => !types[k])
               .map((k) => TXN[k])
               .join("、")}
+            ：0 笔
           </span>
         )}
         <p className="analysis-note">
@@ -1286,7 +1287,7 @@ function Analysis({ r }: { r: NonNullable<Workbench["report"]> }) {
         <span className="label">账户集中度 · 命中最多的 {top.length} 个账户</span>
         <ol className="top-accounts">
           {top.map((a, i) => (
-            <li key={a.account_id}>
+            <li key={a.account_id} data-src={"acct:" + a.account_id}>
               <span className="rank">{pad(i + 1)}</span>
               <span className="mono">
                 {a.account_id}
@@ -1392,10 +1393,10 @@ function History({ w, close }: { w: Workbench; close: () => void }) {
             <Icon name="close" size={16} />
           </button>
         </header>
-        <p className="drawer-note">每次执行保存当时的配置、排期与命中明细，回看不受数据重建影响。</p>
+        <p className="drawer-note">每次执行保存当时的配置、排期与命中明细，可随时完整回看。</p>
         <div className="drawer-list">
           {w.history.length === 0 ? (
-            <p className="drawer-empty">还没有执行记录。</p>
+            <p className="drawer-empty">执行记录会出现在这里。</p>
           ) : (
             w.history.map((r, i) => (
               <button
@@ -1647,7 +1648,7 @@ export default function App() {
       </main>
       <Results w={w} visible={!!visibleRun} />
       <footer className="foot">
-        <span>FINBATCH / 1.3.0</span>
+        <span>FINBATCH / 1.4.0</span>
         <span>交易数据为程序生成 · T4 为真实规则计算 · 其余任务以等待模拟耗时</span>
       </footer>
       {w.toast && (

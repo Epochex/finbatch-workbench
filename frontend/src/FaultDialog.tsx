@@ -7,9 +7,9 @@ import type { FaultType, Task } from "./types";
 import type { Workbench } from "./useWorkbench";
 
 export const FAULTS: Record<FaultType, { label: string; code: string; desc: string }> = {
-  EXCEPTION: { label: "程序异常", code: "ERR", desc: "运行到指定进度抛出未处理异常，立即判定失败。" },
+  EXCEPTION: { label: "程序异常", code: "ERR", desc: "运行到指定进度抛出运行时异常，立即判定失败。" },
   TIMEOUT: { label: "执行超时", code: "T/O", desc: "运行到指定进度后停止响应，一直占用槽位，直到超时上限（预估 ×3 + 1.5 s）才被终止。" },
-  DATA: { label: "数据校验失败", code: "DQ", desc: "在指定进度发现不合法记录，主动中止，避免把脏数据写给下游。" },
+  DATA: { label: "数据校验失败", code: "DQ", desc: "在指定进度发现脏数据，主动中止，保护下游数据质量。" },
   OOM: { label: "内存溢出", code: "OOM", desc: "在指定进度内存超出配额，进程被系统终止。" },
 };
 const PRESETS = [0, 25, 50, 75, 90];
@@ -87,7 +87,7 @@ export function FaultDialog({ w, close }: { w: Workbench; close: () => void }) {
                 >
                   <b>{t.id}</b>
                   <span>{t.name}</span>
-                  <small>{n ? `波及 ${n} 个下游` : "末端，无下游"}</small>
+                  <small>{n ? `波及 ${n} 个下游` : "末端节点"}</small>
                 </button>
               );
             })}
@@ -142,10 +142,10 @@ export function FaultDialog({ w, close }: { w: Workbench; close: () => void }) {
                 熔断跳过 <b className="red">{skip.join("、")}</b>
               </>
             ) : (
-              "没有下游任务会被跳过"
+              "影响范围限于该节点"
             )}
-            ；{safe.length ? `${safe.join("、")} 不受影响` : "其余任务均受影响"}。
-            {(target === "T4" || skip.includes("T4")) && " T4 不会产出风控结果。"}
+            ；{safe.length ? `${safe.join("、")} 照常执行` : "其余任务均受影响"}。
+            {(target === "T4" || skip.includes("T4")) && " T4 风控结果随故障中止。"}
           </p>
         </section>
 

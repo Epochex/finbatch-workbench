@@ -74,6 +74,10 @@ def summarize(hits: list[dict[str, Any]], scanned: int) -> dict[str, Any]:
     by_rule = Counter(r for hit in hits for r in hit["rules"])
     by_severity = Counter(h["severity"] for h in hits)
     by_type = Counter(h["txn_type"] for h in hits)
+    amount_by_severity: Counter[str] = Counter()
+    for h in hits:
+        amount_by_severity[h["severity"]] += h["amount_cents"]
+    largest = sorted(hits, key=lambda h: (-h["amount_cents"], h["txn_id"]))[:3]
     accounts: dict[str, dict[str, Any]] = {}
     for h in hits:
         a = accounts.setdefault(
@@ -90,6 +94,7 @@ def summarize(hits: list[dict[str, Any]], scanned: int) -> dict[str, Any]:
         a["amount_cents"] += h["amount_cents"]
         a["rules"].update(h["rules"])
     top = sorted(accounts.values(), key=lambda a: (-a["count"], -a["amount_cents"], a["account_id"]))[:5]
+    by_amount = sorted(accounts.values(), key=lambda a: (-a["amount_cents"], a["account_id"]))
     return {
         "scanned": scanned,
         "hit_count": len(hits),
@@ -98,8 +103,13 @@ def summarize(hits: list[dict[str, Any]], scanned: int) -> dict[str, Any]:
         "affected_accounts": len(accounts),
         "by_rule": {r: by_rule[r] for r in RULES},
         "by_severity": {s: by_severity[s] for s in ["HIGH", "MEDIUM"]},
+        "amount_by_severity": {s: amount_by_severity[s] for s in ["HIGH", "MEDIUM"]},
+        "largest": [
+            {k: h[k] for k in ["txn_id", "account_id", "amount_cents", "severity", "rules"]} for h in largest
+        ],
         "by_type": {t: by_type[t] for t in ["BUY", "SELL", "TRANSFER"]},
         "top_accounts": [{**a, "rules": sorted(a["rules"])} for a in top],
+        "accounts_by_amount": [{**a, "rules": sorted(a["rules"])} for a in by_amount[:5]],
         "rules": [{"rule": r, **v, "count": by_rule[r]} for r, v in RULES.items()],
     }
 
