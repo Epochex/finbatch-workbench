@@ -2662,10 +2662,11 @@
     background: var(--lime);
     color: var(--lime-ink);
   }
+  /* 选中项底色恒为荧光绿，代码块用荧光绿上的墨色，深浅主题都可读 */
   .fault-types button.on em {
-    background: var(--ink);
+    background: var(--lime-ink);
     color: var(--lime);
-    border-color: var(--ink);
+    border-color: var(--lime-ink);
   }
   .fault-types button.on small {
     color: var(--lime-ink);
@@ -2755,10 +2756,13 @@
   .timeline .ruler-hit {
     fill: transparent;
     cursor: col-resize;
+    touch-action: none;
   }
+  /* 触摸拖动竖线时不能被浏览器当成横向平移 / 边缘返回手势 */
   .timeline .cursor {
     cursor: ew-resize;
     outline: none;
+    touch-action: none;
   }
   .timeline .cursor-hit {
     fill: transparent;

@@ -115,7 +115,7 @@ export function FaultDialog({ w, close }: { w: Workbench; close: () => void }) {
           <h3>
             <i>03</i>触发进度
           </h3>
-          <RangeField label="触发进度" value={at} min={0} max={99} unit="%" marks={PRESETS} format={(v) => `${v}%`} onCommit={setAt} />
+          <RangeField label="触发进度" value={at} min={0} max={99} unit="%" marks={PRESETS} format={String} onCommit={setAt} />
           <div className="fault-gauge" aria-hidden="true">
             <span className="fg-run" style={{ width: `${at}%` }} />
             {type === "TIMEOUT" && <span className="fg-hang" style={{ left: `${at}%` }} />}

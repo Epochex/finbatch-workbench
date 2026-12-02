@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { KeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { label, layout, ms, number, statesAt } from "./lib";
 import type { Plan, Run, Task } from "./types";
@@ -235,6 +235,18 @@ const STATE_TEXT: Record<string, string> = {
 export function Timeline(p: ChartProps) {
   const { plan, run } = p;
   const svgRef = useRef<SVGSVGElement>(null);
+  // 触摸按住竖线或刻度尺时阻止浏览器平移 / 边缘返回手势；
+  // Chrome 不认 SVG 子元素上的 touch-action，只能用非被动监听
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const hold = (e: TouchEvent) => {
+      const el = e.target as Element | null;
+      if (el?.closest(".cursor, .ruler-hit")) e.preventDefault();
+    };
+    svg.addEventListener("touchstart", hold, { passive: false });
+    return () => svg.removeEventListener("touchstart", hold);
+  }, []);
   const dragging = useRef(false);
   const left = 132,
     span = 590,
@@ -307,6 +319,9 @@ export function Timeline(p: ChartProps) {
       onPointerUp={(e) => {
         dragging.current = false;
         svgRef.current?.releasePointerCapture(e.pointerId);
+      }}
+      onPointerCancel={() => {
+        dragging.current = false;
       }}
     >
       <defs>

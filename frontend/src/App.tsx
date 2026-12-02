@@ -1646,7 +1646,7 @@ export default function App() {
       </main>
       <Results w={w} visible={!!visibleRun} />
       <footer className="foot">
-        <span>FINBATCH / 1.2.0</span>
+        <span>FINBATCH / 1.2.1</span>
         <span>交易数据为程序生成 · T4 为真实规则计算 · 其余任务以等待模拟耗时</span>
       </footer>
       {w.toast && (
