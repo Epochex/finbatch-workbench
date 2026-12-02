@@ -4,6 +4,7 @@ import heapq
 import math
 import random
 from collections import Counter
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from datetime import UTC, datetime
 from time import perf_counter
@@ -19,9 +20,15 @@ from .ports import RunRepository
 
 
 class RunManager:
-    def __init__(self, repository: RunRepository, time_scale: float):
+    def __init__(
+        self,
+        repository: RunRepository,
+        time_scale: float,
+        scan_runner: Callable[[list[dict[str, Any]]], Awaitable[list[dict[str, Any]]]] | None = None,
+    ):
         self.repository = repository
         self.time_scale = time_scale
+        self.scan_runner = scan_runner
         self.active: asyncio.Task | None = None
         self.lock = asyncio.Lock()
         self.faults: dict[str, Fault | None] = {}
@@ -126,7 +133,11 @@ class RunManager:
             for i in range(batches):
                 await asyncio.sleep(duration / batches)
                 await progress_queue.put((n, i + 1))
-            hits = await asyncio.to_thread(scan, rows)
+            hits = (
+                await asyncio.to_thread(scan, rows)
+                if self.scan_runner is None
+                else await self.scan_runner(rows)
+            )
             return {"scanned": len(rows), "hit_count": len(hits), "hits": hits}
 
         async def partial(n: str, duration: float, reach: float) -> None:
@@ -147,8 +158,16 @@ class RunManager:
             duration = estimates[n] * jitter * self.time_scale / 1000
             limit = timeout_ms(estimates[n])
             hit = fault if fault and fault.task_id == n else None
+            # Simulated work accelerates, but real scan/storage overhead does not.
+            # Keep the fixed allowance in wall time; injected fault timing stays scaled.
+            fixed_allowance = timeout_ms(0)
+            deadline = (
+                max(0.1, limit * self.time_scale / 1000)
+                if hit is not None
+                else ((limit - fixed_allowance) * self.time_scale + fixed_allowance) / 1000
+            )
             try:
-                async with asyncio.timeout(max(0.1, limit * self.time_scale / 1000)):
+                async with asyncio.timeout(deadline):
                     return await with_injected_failure(
                         lambda: handler(n, duration),
                         hit,

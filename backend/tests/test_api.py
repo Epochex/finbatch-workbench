@@ -45,7 +45,7 @@ def test_real_execution_all_failure_closures(client, failure):
     state = finish(client, response.json()["run_id"])
     tasks = {task["id"]: task for task in state["tasks"]}
     skipped = set() if failure is None else Dag(default_tasks()).descendants(failure)
-    assert {id for id, t in tasks.items() if t["status"] == "SKIPPED"} == skipped
+    assert {id for id, t in tasks.items() if t["status"] == "SKIPPED"} == skipped, tasks
     assert {id for id, t in tasks.items() if t["status"] == "FAILED"} == ({failure} if failure else set())
     assert {id for id, t in tasks.items() if t["status"] == "SUCCESS"} == set(tasks) - skipped - (
         {failure} if failure else set()
