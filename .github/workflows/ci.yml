@@ -1,10 +1,23 @@
-name: Verify FinBatch
-on: [push, pull_request]
+name: CI & Pages
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   backend:
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-24.04, windows-2025]
+      fail-fast: false
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -17,16 +30,19 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements-dev.txt
       - run: python -m pip install -r requirements-dev.txt
-      - run: python -m ruff check app tests
+      - run: python -m ruff check app tests ../scripts ../start.py
       - run: python -m mypy --strict app/domain
       - run: python -m pytest -q
   frontend:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -36,3 +52,56 @@ jobs:
       - run: npm test
       - run: npm run typecheck
       - run: npm run build
+      - run: npm run build:pages
+      - run: npx playwright install --with-deps chromium --only-shell
+      - run: npm run test:browser
+      - name: Validate submission ZIP
+        working-directory: .
+        run: |
+          python scripts/package.py
+          python scripts/verify_clean.py --archive delivery/FinBatch-Workbench.zip --output output/ci-clean-start.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: finbatch-source
+          path: |
+            delivery/FinBatch-Workbench.zip
+            output/ci-clean-start.json
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: frontend/dist-pages
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-verification
+          path: output/playwright
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [backend, frontend]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy checked site
+        id: deployment
+        uses: actions/deploy-pages@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npx playwright install --with-deps chromium --only-shell
+        working-directory: frontend
+      - name: Verify public deployment
+        working-directory: frontend
+        env:
+          SMOKE_BASE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: npm run test:browser

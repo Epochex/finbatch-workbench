@@ -1,6 +1,6 @@
 {
   "name": "finbatch-workbench",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,7 +8,14 @@
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b",
     "test": "vitest run",
-    "preview": "vite preview --host 127.0.0.1"
+    "preview": "vite preview --host 127.0.0.1",
+    "prepare:browser": "python ../scripts/bundle_browser.py",
+    "predev": "npm run prepare:browser",
+    "prebuild": "npm run prepare:browser",
+    "pretypecheck": "npm run prepare:browser",
+    "pretest": "npm run prepare:browser",
+    "build:pages": "npm run prepare:browser && tsc -b && vite build --mode pages && python ../scripts/bundle_browser.py --runtime-assets",
+    "test:browser": "node ../scripts/smoke_browser.mjs"
   },
   "dependencies": {
     "@fontsource/ibm-plex-mono": "^5.2.7",
@@ -20,6 +27,8 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^5.2.0",
+    "playwright": "1.65.2",
+    "pyodide": "314.0.8",
     "typescript": "~5.9.3",
     "vite": "^7.3.8",
     "vitest": "^4.1.12"

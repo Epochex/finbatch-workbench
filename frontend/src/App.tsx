@@ -20,6 +20,7 @@ import { FAULTS, FaultDialog } from "./FaultDialog";
 import { PAGE_SIZE, useWorkbench } from "./useWorkbench";
 import type { Workbench } from "./useWorkbench";
 import type { Task } from "./types";
+import { version } from "../package.json";
 
 type Phase = "config" | "cycle" | "ready" | "run" | "done" | "history";
 
@@ -35,6 +36,7 @@ const CONNECTION: Record<string, string> = {
   READY: "待命",
   CONNECTING: "连接中",
   "SSE LIVE": "实时推送",
+  "BROWSER LIVE": "实时执行",
   RECONNECTING: "重连中",
   POLLING: "轮询降级",
   SNAPSHOT: "已同步",
@@ -1648,7 +1650,7 @@ export default function App() {
       </main>
       <Results w={w} visible={!!visibleRun} />
       <footer className="foot">
-        <span>FINBATCH / 1.4.0</span>
+        <span>FINBATCH / {version}</span>
         <span>交易数据为程序生成 · T4 为真实规则计算 · 其余任务以等待模拟耗时</span>
       </footer>
       {w.toast && (

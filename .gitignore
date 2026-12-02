@@ -15,3 +15,6 @@ output/
 requirements-source.txt
 docs/employer-brief.txt
 frontend/*.tsbuildinfo
+frontend/dist-pages/
+frontend/src/runtime/python.generated.json
+.claude/

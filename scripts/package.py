@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 INCLUDE = [
     "README.md",
     "DESIGN.md",
+    "CHANGELOG.md",
     "AGENTS.md",
     "start.py",
     "Dockerfile",
@@ -26,10 +27,12 @@ INCLUDE = [
     "frontend/package-lock.json",
     "frontend/tsconfig.json",
     "frontend/vite.config.ts",
+    "frontend/.env.pages",
     "docs/algorithm.md",
     "docs/ai-log.md",
     "docs/contract.md",
     "docs/verification.md",
+    "docs/deployment.md",
     "docs/clean-start.json",
     "docs/zip-start.json",
     "docs/submission-email.txt",
@@ -51,7 +54,7 @@ def main():
         paths.extend(
             p
             for p in candidates
-            if p.is_file() and "__pycache__" not in p.parts and p.suffix not in {".pyc", ".tsbuildinfo"}
+            if p.is_file() and "__pycache__" not in p.parts and p.name != "python.generated.json" and p.suffix not in {".pyc", ".tsbuildinfo"}
         )
     paths = sorted(set(paths))
     delivery = ROOT / "delivery"

@@ -12,6 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import __version__
 from .api.schemas import DatasetRequest, EvaluateRequest, TaskConfig
 from .data.repository import Repository
 from .domain.dag import GraphError
@@ -37,7 +38,7 @@ def create_app(db_path: str | None = None, time_scale: float | None = None) -> F
         await app.state.manager.close()
         repo.close()
 
-    app = FastAPI(title="FinBatch Workbench", version="1.4.0", lifespan=lifespan)
+    app = FastAPI(title="FinBatch Workbench", version=__version__, lifespan=lifespan)
 
     def problem(status: int, title: str, detail: str, **extra):
         return JSONResponse(

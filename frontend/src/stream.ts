@@ -8,6 +8,31 @@ type Callbacks = {
   error: (error: unknown) => void;
 };
 export function subscribeRun(id: string, callbacks: Callbacks): () => void {
+  if (import.meta.env.VITE_RUNTIME === "browser") {
+    let closed = false;
+    let dispose = () => {};
+    let latest = 0;
+    const receive = (run: Run) => {
+      if (closed || run.id !== id || run.seq < latest) return;
+      latest = run.seq;
+      callbacks.receive(run);
+      if (run.status !== "RUNNING") {
+        closed = true;
+        dispose();
+        callbacks.state("SNAPSHOT");
+        callbacks.complete();
+      }
+    };
+    callbacks.state("BROWSER LIVE");
+    void import("./runtime/browser").then(({ watchBrowserRun }) => {
+      if (closed) return;
+      dispose = watchBrowserRun(id, receive);
+      void api<Run>("/runs/" + encodeURIComponent(id)).then(receive).catch((error) => {
+        if (!closed) callbacks.error(error);
+      });
+    });
+    return () => { closed = true; dispose(); };
+  }
   let closed = false,
     finished = false,
     errors = 0,

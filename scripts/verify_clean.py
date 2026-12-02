@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -78,24 +79,32 @@ def main():
         if pip.returncode:
             raise RuntimeError(pip.stderr[-3000:])
         result["environment_seconds"] = round(time.perf_counter() - start, 2)
+        with socket.socket() as reserved:
+            reserved.bind(("127.0.0.1", 0))
+            port = reserved.getsockname()[1]
         env = {
             **os.environ,
-            "PORT": "18080",
+            "HOST": "127.0.0.1",
+            "PORT": str(port),
             "DB_PATH": str(project / "backend" / "data" / "clean.db"),
             "TIME_SCALE": "1",
             "PYTHONIOENCODING": "utf-8",
         }
-        process = subprocess.Popen(
-            [str(python), "-m", "app"],
-            cwd=project / "backend",
-            env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        base = "http://127.0.0.1:18080"
+        server_log = temp / "server.log"
+        with server_log.open("w", encoding="utf-8") as log:
+            process = subprocess.Popen(
+                [str(python), "-m", "app"],
+                cwd=project / "backend",
+                env=env,
+                stdout=log,
+                stderr=log,
+            )
+        base = f"http://127.0.0.1:{port}"
         try:
             deadline = time.monotonic() + 20
             while True:
+                if process.poll() is not None:
+                    raise RuntimeError(server_log.read_text(encoding="utf-8", errors="replace")[-3000:])
                 try:
                     assert request(base, "/api/health")["status"] == "ok"
                     break
@@ -139,7 +148,17 @@ def main():
                 full_flow_seconds=round(time.perf_counter() - start, 2),
             )
         finally:
-            process.terminate()
+            if os.name == "nt":
+                # A Windows venv launcher may own a separate interpreter child.
+                # Stop only this freshly created server tree before removing its DB.
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+            else:
+                process.terminate()
             try:
                 process.wait(timeout=10)
             except subprocess.TimeoutExpired:

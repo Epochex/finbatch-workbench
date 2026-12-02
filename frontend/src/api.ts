@@ -11,6 +11,16 @@ export async function api<T>(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
+  if (import.meta.env.VITE_RUNTIME === "browser") {
+    const { browserRequest } = await import("./runtime/browser");
+    try {
+      return await browserRequest<T>(path, method, body, signal);
+    } catch (error) {
+      if (error instanceof Error && "cycle" in error)
+        throw new ApiError(error.message, (error as Error & { cycle: string[] }).cycle);
+      throw error;
+    }
+  }
   const response = await fetch(`/api${path}`, {
     method,
     headers:

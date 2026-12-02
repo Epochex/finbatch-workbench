@@ -63,6 +63,15 @@ export function useWorkbench() {
     setError(e instanceof Error ? e.message : String(e));
     if (e instanceof ApiError) setCycle(e.cycle);
   }, []);
+  useEffect(() => {
+    if (import.meta.env.VITE_RUNTIME !== "browser") return;
+    let closed = false;
+    let stop = () => {};
+    void import("./runtime/browser").then(({ watchBrowserErrors }) => {
+      if (!closed) stop = watchBrowserErrors(fail);
+    });
+    return () => { closed = true; stop(); };
+  }, [fail]);
   const loadHistory = useCallback(async () => {
     const data = await api<{ items: Run[] }>("/runs");
     setHistory(data.items);
