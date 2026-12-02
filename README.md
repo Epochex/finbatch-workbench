@@ -48,6 +48,99 @@ python start.py
 
 两种方式共用 React 界面与领域逻辑。公开演示随测试通过后的构建发布，部署流程见 [docs/deployment.md](docs/deployment.md)。
 
+## 架构规划与代码分层
+
+系统分为交互界面、传输适配、Python 业务核心与持久化四部分。规划时先固定接口和黄金数值，再把纯算法、执行状态与存储拆开：预演负责解释计划，执行器负责推进事实，仓储负责原子发布结果。两种运行方式复用同一份业务源码，各自维护独立数据。
+
+### 系统运行架构
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
+flowchart TB
+  UI["React 工作台<br/>配置 · 预演 · 执行 · 复核 · 历史"]
+  A["传输适配<br/>api.ts / stream.ts"]
+  UI -->|"请求与状态订阅"| A
+
+  subgraph LOCAL["本地服务：Python 进程"]
+    direction TB
+    HTTP["FastAPI 入口<br/>app/main.py"]
+    LC["Python 核心<br/>DAG · CPM · 排程 · 规则<br/>asyncio 执行器"]
+    LR["SQLite 仓储<br/>配置快照 · 事件 · 命中"]
+    LD[("SQLite 文件")]
+    HTTP -->|"评估 / 查询 / 启动运行"| LC
+    LC -->|"读取与原子提交"| LR
+    LR --> LD
+    LR -->|"已提交事件"| HTTP
+  end
+
+  subgraph WEB["公网演示：浏览器 Worker"]
+    direction TB
+    W["SharedWorker + Pyodide<br/>app/browser.py"]
+    BC["同源 Python 核心<br/>DAG · CPM · 排程 · 规则<br/>asyncio 执行器"]
+    BR["同源 SQLite 仓储<br/>Worker 内的 SQLite 数据库"]
+    IDB[("IndexedDB<br/>保存与恢复 SQLite 快照")]
+    W -->|"评估 / 查询 / 启动运行"| BC
+    BC -->|"读取与原子提交"| BR
+    BR -->|"已提交状态回调"| W
+    W <-->|"序列化 / 恢复"| IDB
+  end
+
+  A -->|"HTTP / JSON"| HTTP
+  HTTP -->|"SSE · 按序号补读"| A
+  A -->|"MessagePort 请求"| W
+  W -->|"MessagePort 状态快照"| A
+  PAGES["GitHub Pages<br/>React 静态界面<br/>Python 源码包 + Pyodide"]
+  PAGES -.->|"加载站点与运行时"| UI
+  PAGES -.->|"加载 WASM 与 Python"| W
+  classDef accent fill:#d7ff00,stroke:#0f0f11,color:#0f0f11
+  class UI,LC,BC accent
+```
+
+本地服务以 SQLite 文件持久化，SSE 读取已提交事件；浏览器模式在 Worker 中执行 Python，使用 IndexedDB 保存 SQLite 快照。支持 SharedWorker 时多个标签页复用运行时，独占 Worker 为替代路径，Web Locks 协调写入独占。GitHub Pages 承载静态资源，评估和执行发生在访问者浏览器内。
+
+### 源码职责与依赖方向
+
+下图实线表示调用或依赖，虚线表示协议实现。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
+flowchart TB
+  subgraph FRONT["frontend/src · 交互与状态"]
+    VIEW["App.tsx + hud.tsx + styles.css<br/>页面、控件与视觉系统"]
+    VIZ["charts.tsx + trace.tsx<br/>拓扑、回放与数字溯源<br/>FaultDialog.tsx · 故障交互"]
+    STATE["useWorkbench.ts<br/>配置、评估、运行与历史绑定"]
+    IO["api.ts / stream.ts / runtime/<br/>HTTP、SSE 与浏览器消息适配"]
+    VIEW --> VIZ
+    VIEW --> STATE
+    STATE --> IO
+  end
+
+  ENTRY["backend/app 入口<br/>main.py + api/schemas.py · HTTP<br/>browser.py · 浏览器协议"]
+  ENGINE["engine/executor.py + engine/faults.py<br/>并发槽位、状态推进、故障传播"]
+  DOMAIN["domain/ · 纯业务语义<br/>dag.py + planner.py · 图与排程<br/>risk_rules.py · 风控规则<br/>faults.py + models.py · 故障与状态"]
+  PORT["engine/ports.py · RunRepository<br/>执行器依赖的仓储协议"]
+  REPO["data/repository.py + data/seed.py<br/>SQLite 事务、事件、历史与数据生成"]
+  DB[("SQLite")]
+
+  IO --> ENTRY
+  ENTRY --> DOMAIN
+  ENTRY --> ENGINE
+  ENTRY --> REPO
+  ENGINE --> DOMAIN
+  ENGINE --> PORT
+  REPO -.->|"实现"| PORT
+  REPO -->|"汇总规则结果"| DOMAIN
+  REPO --> DB
+  classDef accent fill:#d7ff00,stroke:#0f0f11,color:#0f0f11
+  class DOMAIN accent
+```
+
+领域层只依赖 Python 标准库；执行器通过 `RunRepository` 访问数据，HTTP 和浏览器入口组装相同的排程、执行器与仓储。`useWorkbench.ts` 绑定当前批次，图表与溯源组件消费相应状态；传输差异集中在适配层。
+
+完整流程是：配置校验 → 环检测与排程评估 → 预演规则结果 → 启动异步执行 → 原子提交任务状态、事件与 T4 命中 → 推送界面 → 查询交易与历史快照。失败沿依赖图传播，独立分支继续执行。
+
+架构取舍见 [DESIGN.md](DESIGN.md)，视觉与交互设计见 [UI/UX 设计](docs/uiux-design.md)，接口字段见 [接口契约](docs/contract.md)。
+
 ## 开发与验证
 
 后端（先运行一次 `python start.py` 创建环境）：
@@ -77,4 +170,4 @@ npm run dev
 
 本地数据库位于 `backend/data/finbatch.db`，后端使用单进程；`DB_PATH`、`HOST`、`PORT` 可配置路径与监听地址，`TIME_SCALE` 可缩放测试执行时间，输出仍采用逻辑毫秒。
 
-版本记录见 [CHANGELOG.md](CHANGELOG.md)；算法、接口和验证材料见 [docs/algorithm.md](docs/algorithm.md)、[docs/contract.md](docs/contract.md)、[docs/verification.md](docs/verification.md)。设计说明见 [DESIGN.md](DESIGN.md)，实际发现与修正见 [docs/ai-log.md](docs/ai-log.md)。
+版本记录见 [CHANGELOG.md](CHANGELOG.md)；算法、接口和验证材料见 [docs/algorithm.md](docs/algorithm.md)、[docs/contract.md](docs/contract.md)、[docs/verification.md](docs/verification.md)。设计复盘见 [DESIGN.md](DESIGN.md) 与 [UI/UX 设计](docs/uiux-design.md)，实际发现与修正见 [docs/ai-log.md](docs/ai-log.md)。

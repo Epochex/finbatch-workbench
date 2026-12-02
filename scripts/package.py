@@ -33,6 +33,7 @@ INCLUDE = [
     "docs/contract.md",
     "docs/verification.md",
     "docs/deployment.md",
+    "docs/uiux-design.md",
     "docs/clean-start.json",
     "docs/zip-start.json",
     "docs/submission-email.txt",
