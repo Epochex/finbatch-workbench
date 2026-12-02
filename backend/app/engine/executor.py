@@ -11,9 +11,10 @@ from typing import Any
 from uuid import uuid4
 
 from ..domain.dag import Dag
+from ..domain.faults import Fault, timeout_ms
 from ..domain.models import TaskSpec, transition
 from ..domain.risk_rules import scan
-from .faults import with_injected_failure
+from .faults import SimulatedFailure, with_injected_failure
 from .ports import RunRepository
 
 
@@ -23,18 +24,26 @@ class RunManager:
         self.time_scale = time_scale
         self.active: asyncio.Task | None = None
         self.lock = asyncio.Lock()
+        self.faults: dict[str, Fault | None] = {}
 
     @property
     def busy(self) -> bool:
         return self.active is not None and not self.active.done()
 
-    def start(self, specs: list[TaskSpec], plan: dict[str, Any], workers: int, failure: str | None) -> str:
+    def start(
+        self, specs: list[TaskSpec], plan: dict[str, Any], workers: int, fault: Fault | str | None
+    ) -> str:
+        if isinstance(fault, str):
+            fault = Fault(fault)
+        failure = fault.task_id if fault else None
         id = uuid4().hex[:12]
+        self.faults[id] = fault
         state = {
             "id": id,
             "status": "RUNNING",
             "max_workers": workers,
             "fail_task_id": failure,
+            "fault": fault.describe() if fault else None,
             "started_at": datetime.now(UTC).isoformat(),
             "finished_at": None,
             "actual_ms": 0,
@@ -87,6 +96,7 @@ class RunManager:
         progress_queue: asyncio.Queue[tuple[str, int]] = asyncio.Queue()
         started = perf_counter()
         progress_waiter: asyncio.Task | None = None
+        fault = self.faults.pop(state["id"], None)
 
         def elapsed() -> int:
             return round((perf_counter() - started) * 1000 / self.time_scale)
@@ -119,14 +129,37 @@ class RunManager:
             hits = await asyncio.to_thread(scan, rows)
             return {"scanned": len(rows), "hit_count": len(hits), "hits": hits}
 
+        async def partial(n: str, duration: float, reach: float) -> None:
+            """故障节点运行到 reach 进度；T4 同步上报已完成的批次。"""
+            if n != "T4":
+                await asyncio.sleep(duration * reach)
+                return
+            batches = max(1, math.ceil(len(rows) / 500))
+            done = math.floor(batches * reach)
+            for i in range(done):
+                await asyncio.sleep(duration / batches)
+                await progress_queue.put((n, i + 1))
+            await asyncio.sleep(max(0.0, duration * reach - duration * done / batches))
+
         async def bounded(n: str) -> dict[str, Any]:
             seed = int.from_bytes(hashlib.sha256((state["id"] + n).encode()).digest()[:8], "big")
             jitter = random.Random(seed).lognormvariate(0, 0.035)
             duration = estimates[n] * jitter * self.time_scale / 1000
-            async with asyncio.timeout(max(0.1, (estimates[n] * 3 + 1500) * self.time_scale / 1000)):
-                return await with_injected_failure(
-                    lambda: handler(n, duration), n == state["fail_task_id"], duration
-                )
+            limit = timeout_ms(estimates[n])
+            hit = fault if fault and fault.task_id == n else None
+            try:
+                async with asyncio.timeout(max(0.1, limit * self.time_scale / 1000)):
+                    return await with_injected_failure(
+                        lambda: handler(n, duration),
+                        hit,
+                        duration,
+                        estimates[n],
+                        (lambda reach: partial(n, duration, reach)) if hit else None,
+                    )
+            except TimeoutError:
+                if hit is not None:
+                    raise SimulatedFailure(hit.message(estimates[n])) from None
+                raise TimeoutError(f"执行超时：超过 {limit} ms 上限未完成") from None
 
         try:
             while ready or running:

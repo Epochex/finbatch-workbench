@@ -7,14 +7,16 @@ import {
   CountUp,
   Icon,
   PrimaryAction,
+  RangeField,
   Ratio,
   Section,
   SegmentBar,
   SelectBar,
   ThemeSwitch,
 } from "./hud";
-import { label, money, ms, number } from "./lib";
+import { label, money, ms, number, statesAt } from "./lib";
 import { Num, PointerLayer, TraceCtx, TracePanel } from "./trace";
+import { FAULTS, FaultDialog } from "./FaultDialog";
 import { PAGE_SIZE, useWorkbench } from "./useWorkbench";
 import type { Workbench } from "./useWorkbench";
 import type { Task } from "./types";
@@ -186,13 +188,15 @@ function GuideBar({ phase, w }: { phase: Phase; w: Workbench }) {
 }
 
 /* ================= 左：批次参数 ================= */
-function Params({ w, onSelect }: { w: Workbench; onSelect: (id: string) => void }) {
+function Params({ w, onSelect, openFault }: { w: Workbench; onSelect: (id: string) => void; openFault: () => void }) {
   const locked = w.running || !!w.busy;
   // 回看历史时展示快照参数；任何改动都会退出历史并回到当前配置
   const snap = w.historical && w.run ? w.run : null;
   const size = snap ? snap.dataset.size : (w.dataset?.size ?? 3000);
   const workers = snap ? snap.max_workers : w.workers;
   const failure = snap ? (snap.fail_task_id ?? "") : w.failure;
+  const faultType = snap ? (snap.fault?.type ?? "EXCEPTION") : w.faultType;
+  const faultAt = snap ? (snap.fault?.at ?? 50) : w.faultAt;
   const width = w.plan?.graph_width ?? 2;
   const types = w.dataset?.transactions_by_type ?? {};
   const total = Object.values(types).reduce((a, b) => a + b, 0) || 1;
@@ -214,12 +218,17 @@ function Params({ w, onSelect }: { w: Workbench; onSelect: (id: string) => void 
           </span>
           <small>{w.busy === "dataset" ? "重建中…" : `${w.dataset?.account_count ?? 300} 账户 · 种子 ${w.dataset?.seed ?? 42}`}</small>
         </div>
-        <SelectBar
+        <RangeField
           label="交易数据量"
           value={size}
+          min={100}
+          max={5000}
+          step={100}
+          unit="笔"
+          marks={[1000, 3000, 5000]}
+          format={(v) => `${v / 1000}K`}
           disabled={locked}
-          onChange={(n) => void w.resetData(n)}
-          options={[1000, 3000, 5000].map((n) => ({ value: n, label: `${n / 1000}K 笔` }))}
+          onCommit={(n) => void w.resetData(n)}
         />
         <div className="mix" aria-label="交易类型构成">
           {(["BUY", "SELL", "TRANSFER"] as const).map((k) => (
@@ -239,12 +248,16 @@ function Params({ w, onSelect }: { w: Workbench; onSelect: (id: string) => void 
           </span>
           <small>同时运行的任务槽位</small>
         </div>
-        <SelectBar
+        <RangeField
           label="最大并发数"
           value={workers}
+          min={1}
+          max={6}
+          unit="槽位"
+          marks={[1, 2, 3, 4, 5, 6]}
+          format={String}
           disabled={locked}
-          onChange={w.setWorkers}
-          options={[1, 2, 3, 4, 5, 6].map((n) => ({ value: n, label: n }))}
+          onCommit={w.setWorkers}
         />
         <p className="note">
           {workers >= width
@@ -259,15 +272,27 @@ function Params({ w, onSelect }: { w: Workbench; onSelect: (id: string) => void 
             <i className="field-tag">C</i>
             故障注入
           </span>
-          <small>指定节点在 50% 进度失败</small>
+          <small>指定节点、类型与触发进度</small>
         </div>
-        <SelectBar
-          label="模拟失败节点"
-          value={failure}
-          disabled={locked}
-          onChange={w.setFailure}
-          options={["", "T1", "T2", "T3", "T4", "T5", "T6"].map((id) => ({ value: id, label: id || "无" }))}
-        />
+        <div className={"fault-summary" + (failure ? " on" : "")}>
+          {failure ? (
+            <>
+              <b className="fault-node">{failure}</b>
+              <span>
+                {FAULTS[faultType].label}
+                <small>{faultAt}% 进度触发 · {w.viewTasks.find((t) => t.id === failure)?.name}</small>
+              </span>
+            </>
+          ) : (
+            <span>
+              未注入故障
+              <small>所有任务按计划正常执行</small>
+            </span>
+          )}
+          <Button icon="fault" disabled={locked} onClick={openFault} aria-haspopup="dialog">
+            {failure ? "调整" : "配置"}
+          </Button>
+        </div>
       </div>
 
       <div className="field grow">
@@ -984,9 +1009,15 @@ function Insights({ w }: { w: Workbench }) {
 /* ================= 右：风控摘要 ================= */
 function RiskBrief({ w, visible }: { w: Workbench; visible: boolean }) {
   const t4 = visible ? w.run?.tasks.find((t) => t.id === "T4") : undefined;
-  const r = visible && t4?.status === "SUCCESS" ? w.report : null;
+  const isPreview = !visible && !!w.preview;
+  const r = visible && t4?.status === "SUCCESS" ? w.report : isPreview ? w.preview : null;
   return (
-    <Section code="04" title="风控摘要" className="brief">
+    <Section
+      code="04"
+      title="风控摘要"
+      className="brief"
+      aside={isPreview ? <span className="preview-tag">DRY-RUN 预演</span> : undefined}
+    >
       {r ? (
         <div className="brief-body">
           <Ratio size="lg" value={<Num k="hits"><CountUp value={r.hit_count} /></Num>} total={number(r.scanned)} unit="笔命中" />
@@ -1000,7 +1031,7 @@ function RiskBrief({ w, visible }: { w: Workbench; visible: boolean }) {
             </span>
           </div>
           <button className="text-link" onClick={() => scrollTo("results")}>
-            查看 {r.hit_transactions} 笔明细与命中原因 <Icon name="down" size={14} />
+            {isPreview ? "预览" : "查看"} {r.hit_transactions} 笔明细与命中原因 <Icon name="down" size={14} />
           </button>
         </div>
       ) : (
@@ -1027,8 +1058,17 @@ function RiskBrief({ w, visible }: { w: Workbench; visible: boolean }) {
 function Results({ w, visible }: { w: Workbench; visible: boolean }) {
   const t4 = visible ? w.run?.tasks.find((t) => t.id === "T4") : undefined;
   const ok = t4?.status === "SUCCESS";
-  const r = ok ? w.report : null;
-  const hits = ok ? w.hits : null;
+  const isPreview = !visible && !!w.preview;
+  const r = ok ? w.report : isPreview ? w.preview : null;
+  const hits = ok ? w.hits : isPreview ? w.previewHits : null;
+  const plan = w.plan;
+  const t4Lost = isPreview && plan
+    ? plan.impact.fail_task === "T4"
+      ? "失败"
+      : plan.impact.skipped.includes("T4")
+        ? "被熔断跳过"
+        : ""
+    : "";
   const max = Math.max(1, ...Object.values(r?.by_rule ?? {}));
   const pages = Math.max(1, Math.ceil((hits?.total ?? 0) / PAGE_SIZE));
   return (
@@ -1037,7 +1077,13 @@ function Results({ w, visible }: { w: Workbench; visible: boolean }) {
       code="04"
       title="风控扫描结果"
       className="results"
-      aside={visible && w.run ? <span className="mono dim">RUN {w.run.id}</span> : undefined}
+      aside={
+        visible && w.run ? (
+          <span className="mono dim">RUN {w.run.id}</span>
+        ) : isPreview ? (
+          <span className="preview-tag">DRY-RUN 预演</span>
+        ) : undefined
+      }
     >
       {!r ? (
         <div className="results-empty">
@@ -1051,6 +1097,22 @@ function Results({ w, visible }: { w: Workbench; visible: boolean }) {
           </p>
         </div>
       ) : (
+        <>
+        {isPreview && (
+          <div className={"preview-banner" + (t4Lost ? " warn" : "")}>
+            <span className="hazard" aria-hidden="true" />
+            <p>
+              <b>预演结果</b>
+              对当前 {number(r.scanned)} 笔流水运行与 T4 相同的四条规则即时得出，不落库、不生成批次；执行后以 T4 实际提交的结果为准。
+              {t4Lost && (
+                <>
+                  {" "}
+                  <em>按当前故障设置，T4 将{t4Lost}，本次执行不会产出这些结果。</em>
+                </>
+              )}
+            </p>
+          </div>
+        )}
         <div className="results-grid">
           <div className="results-side">
             <div className="stat-row">
@@ -1176,8 +1238,117 @@ function Results({ w, visible }: { w: Workbench; visible: boolean }) {
             </div>
           </div>
         </div>
+        <Analysis r={r} />
+        </>
       )}
     </Section>
+  );
+}
+
+/* ================= 结果分析：交易类型与账户集中度 ================= */
+function Analysis({ r }: { r: NonNullable<Workbench["report"]> }) {
+  const types = r.by_type ?? {};
+  const total = Object.values(types).reduce((a, b) => a + b, 0) || 1;
+  const top = r.top_accounts ?? [];
+  const topShare = top.reduce((a, t) => a + t.count, 0);
+  const high = r.by_severity.HIGH ?? 0;
+  return (
+    <div className="analysis">
+      <div className="analysis-col">
+        <span className="label">命中交易类型</span>
+        <div className="type-bar" aria-label="命中交易类型分布">
+          {(["TRANSFER", "BUY", "SELL"] as const)
+            .filter((k) => types[k])
+            .map((k) => (
+              <span key={k} className={k.toLowerCase()} style={{ flex: types[k] }}>
+                <b>{types[k]}</b>
+                {TXN[k]} {Math.round((types[k] / total) * 100)}%
+              </span>
+            ))}
+        </div>
+        {(["TRANSFER", "BUY", "SELL"] as const).some((k) => !types[k]) && (
+          <span className="type-zero">
+            无命中：
+            {(["TRANSFER", "BUY", "SELL"] as const)
+              .filter((k) => !types[k])
+              .map((k) => TXN[k])
+              .join("、")}
+          </span>
+        )}
+        <p className="analysis-note">
+          {(types.TRANSFER ?? 0) / total >= 0.5
+            ? "转账占多数：拆分转账（R3）与高频（R4）是主要风险来源，建议优先复核资金去向。"
+            : "买卖交易占多数：大额（R1 / R2）为主要来源，建议核对账户的交易权限与额度。"}
+        </p>
+      </div>
+      <div className="analysis-col">
+        <span className="label">账户集中度 · 命中最多的 {top.length} 个账户</span>
+        <ol className="top-accounts">
+          {top.map((a, i) => (
+            <li key={a.account_id}>
+              <span className="rank">{pad(i + 1)}</span>
+              <span className="mono">
+                {a.account_id}
+                {a.risk_level === "HIGH" && <small className="acct-flag">高风险户</small>}
+              </span>
+              <span className="rules">
+                {a.rules.map((x) => (
+                  <span className="rule-tag" key={x} title={RULES[x]}>
+                    {x}
+                  </span>
+                ))}
+              </span>
+              <SegmentBar value={a.count} total={top[0]?.count || 1} segments={10} tone={i === 0 ? "red" : "ink"} />
+              <b className="num">{a.count} 笔</b>
+              <span className="num dim">{money(a.amount_cents)}</span>
+            </li>
+          ))}
+        </ol>
+        <p className="analysis-note">
+          前 {top.length} 个账户贡献 {topShare} / {r.hit_transactions} 笔（{Math.round((topShare / (r.hit_transactions || 1)) * 100)}%）；高风险等级 {high} 笔。命中集中在少数账户时，按账户处置比逐笔复核更高效。
+        </p>
+      </div>
+    </div>
+  );
+}
+
+/* ================= 时间轴回放摘要 ================= */
+function Replay({
+  plan,
+  run,
+  scrub,
+  setScrub,
+}: {
+  plan: Workbench["plan"];
+  run: Workbench["run"];
+  scrub: number | null;
+  setScrub: (t: number | null) => void;
+}) {
+  if (!plan) return null;
+  if (scrub == null)
+    return <span className="replay-hint">拖动竖线回放{run ? "实际执行" : "预演排期"}</span>;
+  const states = [...statesAt(plan, run, scrub).values()];
+  const count = (s: string) => states.filter((x) => x.status === s).length;
+  const parts = [
+    ["RUNNING", "执行"],
+    ["SUCCESS", "成功"],
+    ["FAILED", "失败"],
+    ["SKIPPED", "跳过"],
+    ["PENDING", "等待"],
+  ].filter(([k]) => count(k));
+  return (
+    <div className="replay" role="status">
+      <b className="mono">T+{number(Math.round(scrub))} ms</b>
+      {parts.map(([k, t]) => (
+        <span key={k} className={"replay-" + k.toLowerCase()}>
+          <i aria-hidden="true" />
+          {t} {count(k)}
+        </span>
+      ))}
+      <button className="icon-btn" aria-label="退出回放" onClick={() => setScrub(null)}>
+        <Icon name="close" size={14} />
+      </button>
+    </div>
   );
 }
 
@@ -1285,6 +1456,8 @@ export default function App() {
     [],
   );
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [faultOpen, setFaultOpen] = useState(false);
+  const [scrub, setScrub] = useState<number | null>(null);
   const [seen, setSeen] = useState<number | null>(null);
   const [dark, setDark] = useState(() => {
     try {
@@ -1306,6 +1479,8 @@ export default function App() {
   }, [w.history.length, seen]);
 
   const visibleRun = w.run && (w.historical || !w.dirty) ? w.run : null;
+  // 换了排期或批次，回放时刻失效
+  useEffect(() => setScrub(null), [w.plan, visibleRun?.id]);
   const phase: Phase = w.historical
     ? "history"
     : w.running
@@ -1345,14 +1520,14 @@ export default function App() {
         if (!ctaRef.current.disabled) ctaRef.current.run();
       } else if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "h" && !historyOpen) {
         openHistory();
-      } else if (e.key === "Escape" && !historyOpen) {
+      } else if (e.key === "Escape" && !historyOpen && !faultOpen) {
         setSelected("");
         setTrace([]);
       }
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [historyOpen, openHistory]);
+  }, [historyOpen, faultOpen, openHistory]);
 
   const unread = seen !== null && w.history.length > seen;
   const chart = useMemo(
@@ -1369,8 +1544,10 @@ export default function App() {
       onSelect: setSelected,
       onHover: setHover,
       onTrace: traceCtx.open,
+      scrub,
+      onScrub: setScrub,
     }),
-    [w.viewTasks, w.plan, visibleRun, w.cycle, w.historical, w.run, w.failure, selected, hover, w.elapsed, w.running, setSelected, traceCtx],
+    [w.viewTasks, w.plan, visibleRun, w.cycle, w.historical, w.run, w.failure, selected, hover, w.elapsed, w.running, setSelected, traceCtx, scrub],
   );
 
   return (
@@ -1379,7 +1556,7 @@ export default function App() {
       <TopBar w={w} step={step} dark={dark} setDark={setDark} openHistory={openHistory} unread={unread} />
       <GuideBar phase={phase} w={w} />
       <main className="stage">
-        <Params w={w} onSelect={setSelected} />
+        <Params w={w} onSelect={setSelected} openFault={() => setFaultOpen(true)} />
         <section className="canvas">
           <Metrics w={w} phase={phase} />
           {w.error && (
@@ -1424,6 +1601,7 @@ export default function App() {
                 <span className="code">[03]</span>排期时间轴
                 <span className="stale-tag">上次评估结果</span>
               </h2>
+              <Replay plan={w.plan} run={visibleRun} scrub={scrub} setScrub={setScrub} />
               <ul className="legend" aria-label="图例">
                 <li>
                   <i className="lg-est" />
@@ -1468,7 +1646,7 @@ export default function App() {
       </main>
       <Results w={w} visible={!!visibleRun} />
       <footer className="foot">
-        <span>FINBATCH / 1.1.0</span>
+        <span>FINBATCH / 1.2.0</span>
         <span>交易数据为程序生成 · T4 为真实规则计算 · 其余任务以等待模拟耗时</span>
       </footer>
       {w.toast && (
@@ -1481,6 +1659,7 @@ export default function App() {
         </div>
       )}
       {historyOpen && <History w={w} close={() => setHistoryOpen(false)} />}
+      {faultOpen && <FaultDialog w={w} close={() => setFaultOpen(false)} />}
       <PointerLayer from={trace.length ? pointer.from : null} src={pointer.src} />
     </div>
     </TraceCtx.Provider>

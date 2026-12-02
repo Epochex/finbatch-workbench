@@ -72,3 +72,21 @@ def test_state_machine_rejects_terminal_mutation():
     assert transition("PENDING", "SKIPPED") == "SKIPPED"
     with pytest.raises(IllegalTransition):
         transition("SUCCESS", "RUNNING")
+
+
+def test_fault_type_and_progress_shape_the_failed_window():
+    from app.domain.faults import Fault, timeout_ms
+
+    by_id = lambda plan: {t["id"]: t for t in plan["tasks"]}  # noqa: E731
+    early = by_id(evaluate(default_tasks(), fault=Fault("T3", "EXCEPTION", 20)))["T3"]
+    assert early["end_ms"] - early["start_ms"] == 300  # 1500 ms × 20%
+    hang = evaluate(default_tasks(), fault=Fault("T3", "TIMEOUT", 20))
+    t3 = by_id(hang)["T3"]
+    assert t3["end_ms"] - t3["start_ms"] == timeout_ms(1500)
+    assert hang["fault"] == {"task_id": "T3", "type": "TIMEOUT", "label": "执行超时", "at": 20}
+    # 默认口径与旧接口一致：fail_task_id 等价于 50% 程序异常
+    assert evaluate(default_tasks(), fail_task_id="T2") == evaluate(default_tasks(), fault=Fault("T2"))
+    with pytest.raises(ValueError):
+        Fault("T1", "UNKNOWN")
+    with pytest.raises(ValueError):
+        Fault("T1", at=100)

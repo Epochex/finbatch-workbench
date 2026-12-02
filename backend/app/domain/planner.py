@@ -3,12 +3,20 @@ from math import ceil
 from typing import Any
 
 from .dag import Dag, GraphError
+from .faults import Fault
 from .models import TaskSpec
 
 
 def evaluate(
-    tasks: list[TaskSpec], max_workers: int = 2, rows: int = 3000, fail_task_id: str | None = None
+    tasks: list[TaskSpec],
+    max_workers: int = 2,
+    rows: int = 3000,
+    fail_task_id: str | None = None,
+    fault: Fault | None = None,
 ) -> dict[str, Any]:
+    if fault is None and fail_task_id is not None:
+        fault = Fault(fail_task_id)
+    fail_task_id = fault.task_id if fault else None
     if isinstance(max_workers, bool) or not 1 <= max_workers <= 6:
         raise GraphError("最大并发数须在 1 至 6 之间")
     if rows < 1:
@@ -64,7 +72,7 @@ def evaluate(
                 blocker = min(g.parents[n], key=lambda p: (-slots[p]["end_ms"], p)) if g.parents[n] else None
                 wait_type = "dependency"
             blockers[n] = (blocker, wait_type)
-            actual_duration = max(1, dur[n] // 2) if n == fail_task_id else dur[n]
+            actual_duration = fault.elapsed_ms(dur[n]) if fault and n == fault.task_id else dur[n]
             slots[n] = {
                 "start_ms": now,
                 "end_ms": now + actual_duration,
@@ -123,6 +131,7 @@ def evaluate(
         "graph_width": g.width(),
         "critical_path": critical,
         "constrained_chain": chain,
+        "fault": fault.describe() if fault else None,
         "impact": {
             "fail_task": fail_task_id,
             "skipped": sorted(skipped),

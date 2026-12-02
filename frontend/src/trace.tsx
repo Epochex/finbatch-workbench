@@ -63,7 +63,7 @@ export function explain(key: string, w: Workbench, run: Workbench["run"]): Expla
   const rt = (t: string) => run?.tasks.find((x) => x.id === t);
   const workers = w.historical && run ? run.max_workers : w.workers;
   const nodeSrc = (t: string) => [`node:${t}`, `row:${t}`];
-  const r = w.report;
+  const r = run ? w.report : w.preview;
 
   if (!p && !["hits", "amount", "accounts", "sev", "rows", "actual", "progress"].includes(kind)) return null;
 

@@ -1,6 +1,6 @@
 """Pure account-history rules; all thresholds are in integer cents."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime
 from typing import Any, TypedDict
 
@@ -67,3 +67,50 @@ def scan(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 }
             )
     return out
+
+
+def summarize(hits: list[dict[str, Any]], scanned: int) -> dict[str, Any]:
+    """命中统计：规则、等级、交易类型分布与高频账户。一笔交易可命中多条规则。"""
+    by_rule = Counter(r for hit in hits for r in hit["rules"])
+    by_severity = Counter(h["severity"] for h in hits)
+    by_type = Counter(h["txn_type"] for h in hits)
+    accounts: dict[str, dict[str, Any]] = {}
+    for h in hits:
+        a = accounts.setdefault(
+            h["account_id"],
+            {
+                "account_id": h["account_id"],
+                "risk_level": h["risk_level"],
+                "count": 0,
+                "amount_cents": 0,
+                "rules": set(),
+            },
+        )
+        a["count"] += 1
+        a["amount_cents"] += h["amount_cents"]
+        a["rules"].update(h["rules"])
+    top = sorted(accounts.values(), key=lambda a: (-a["count"], -a["amount_cents"], a["account_id"]))[:5]
+    return {
+        "scanned": scanned,
+        "hit_count": len(hits),
+        "hit_transactions": len(hits),
+        "risk_amount_cents": sum(h["amount_cents"] for h in hits),
+        "affected_accounts": len(accounts),
+        "by_rule": {r: by_rule[r] for r in RULES},
+        "by_severity": {s: by_severity[s] for s in ["HIGH", "MEDIUM"]},
+        "by_type": {t: by_type[t] for t in ["BUY", "SELL", "TRANSFER"]},
+        "top_accounts": [{**a, "rules": sorted(a["rules"])} for a in top],
+        "rules": [{"rule": r, **v, "count": by_rule[r]} for r, v in RULES.items()],
+    }
+
+
+def page_hits(
+    hits: list[dict[str, Any]], rule: str | None, level: str | None, page: int, page_size: int
+) -> dict[str, Any]:
+    rows = [r for r in hits if (not rule or rule in r["rules"]) and (not level or level == r["severity"])]
+    return {
+        "items": rows[(page - 1) * page_size : page * page_size],
+        "total": len(rows),
+        "page": page,
+        "page_size": page_size,
+    }

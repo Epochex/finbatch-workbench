@@ -17,6 +17,7 @@ from .data.repository import Repository
 from .domain.dag import GraphError
 from .domain.models import default_tasks
 from .domain.planner import evaluate
+from .domain.risk_rules import page_hits, scan, summarize
 from .engine.executor import RunManager
 
 
@@ -36,7 +37,7 @@ def create_app(db_path: str | None = None, time_scale: float | None = None) -> F
         await app.state.manager.close()
         repo.close()
 
-    app = FastAPI(title="FinBatch Workbench", version="1.1.0", lifespan=lifespan)
+    app = FastAPI(title="FinBatch Workbench", version="1.2.0", lifespan=lifespan)
 
     def problem(status: int, title: str, detail: str, **extra):
         return JSONResponse(
@@ -109,15 +110,15 @@ def create_app(db_path: str | None = None, time_scale: float | None = None) -> F
 
     @app.post("/api/schedule/evaluate")
     async def evaluate_schedule(body: EvaluateRequest):
-        return evaluate(specs(body), body.max_workers, repo().summary()["size"], body.fail_task_id)
+        return evaluate(specs(body), body.max_workers, repo().summary()["size"], fault=body.fault())
 
     @app.post("/api/runs", status_code=202)
     async def start_run(body: EvaluateRequest):
         async with manager().lock:
             check_idle()
             tasks = specs(body)
-            plan = evaluate(tasks, body.max_workers, repo().summary()["size"], body.fail_task_id)
-            id = manager().start(tasks, plan, body.max_workers, body.fail_task_id)
+            plan = evaluate(tasks, body.max_workers, repo().summary()["size"], fault=body.fault())
+            id = manager().start(tasks, plan, body.max_workers, body.fault())
         return {"run_id": id}
 
     @app.get("/api/runs")
@@ -142,14 +143,33 @@ def create_app(db_path: str | None = None, time_scale: float | None = None) -> F
         page_size: int = Query(default=8, ge=1, le=100),
     ):
         require_run(id)
-        rows = repo().all_hits(id)
-        rows = [r for r in rows if (not rule or rule in r["rules"]) and (not level or level == r["severity"])]
-        return {
-            "items": rows[(page - 1) * page_size : page * page_size],
-            "total": len(rows),
-            "page": page,
-            "page_size": page_size,
-        }
+        return page_hits(repo().all_hits(id), rule, level, page, page_size)
+
+    preview_cache: dict[tuple[int, int], list[dict]] = {}
+
+    def preview_hits() -> list[dict]:
+        meta = repo().summary()
+        key = (meta["size"], meta["seed"])
+        if key not in preview_cache:
+            preview_cache.clear()
+            preview_cache[key] = scan(repo().rows())
+        return preview_cache[key]
+
+    @app.get("/api/dataset/scan-preview")
+    async def scan_preview():
+        """Dry-Run 阶段的风控预演：对当前数据集运行 T4 同一套规则，不落库、不生成批次。"""
+        hits = await asyncio.to_thread(preview_hits)
+        return {"run_id": None, "preview": True, **summarize(hits, repo().summary()["size"])}
+
+    @app.get("/api/dataset/scan-preview/hits")
+    async def scan_preview_hits(
+        rule: str | None = Query(default=None, pattern="^R[1-4]$"),
+        level: str | None = Query(default=None, pattern="^(HIGH|MEDIUM)$"),
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=8, ge=1, le=100),
+    ):
+        hits = await asyncio.to_thread(preview_hits)
+        return page_hits(hits, rule, level, page, page_size)
 
     @app.get("/api/runs/{id}/events")
     async def events(id: str, request: Request, last_event_id: str | None = Header(default=None)):

@@ -368,3 +368,102 @@ export function Barcode({ seed = "FINBATCH" }: { seed?: string }) {
     </span>
   );
 }
+
+/* ---------- 滑条 + 数字输入：拖动粗调，输入精调；松手或回车才提交 ---------- */
+export function RangeField({
+  label,
+  value,
+  min,
+  max,
+  step = 1,
+  unit,
+  marks = [],
+  disabled,
+  onCommit,
+  format = (v: number) => v.toLocaleString("zh-CN"),
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  unit?: string;
+  marks?: number[];
+  disabled?: boolean;
+  onCommit: (v: number) => void;
+  format?: (v: number) => string;
+}) {
+  const [draft, setDraft] = useState(value);
+  const [text, setText] = useState(String(value));
+  useEffect(() => {
+    setDraft(value);
+    setText(String(value));
+  }, [value]);
+  const clamp = (v: number) => Math.min(max, Math.max(min, Math.round(v / step) * step));
+  const commit = (v: number) => {
+    const n = clamp(v);
+    setDraft(n);
+    setText(String(n));
+    if (n !== value) onCommit(n);
+  };
+  const pct = ((draft - min) / (max - min)) * 100;
+  return (
+    <div className={"range-field" + (disabled ? " disabled" : "")}>
+      <div className="range-track" style={{ "--p": `${pct}%` } as CSSProperties}>
+        <span className="range-fill" aria-hidden="true" />
+        {marks.map((m) => (
+          <button
+            key={m}
+            type="button"
+            className={"range-mark" + (m === draft ? " on" : "")}
+            style={{ left: `${((m - min) / (max - min)) * 100}%` }}
+            disabled={disabled}
+            onClick={() => commit(m)}
+            tabIndex={-1}
+          >
+            <i aria-hidden="true" />
+            <span>{format(m)}</span>
+          </button>
+        ))}
+        <input
+          type="range"
+          aria-label={label}
+          min={min}
+          max={max}
+          step={step}
+          value={draft}
+          disabled={disabled}
+          onChange={(e) => {
+            setDraft(Number(e.target.value));
+            setText(e.target.value);
+          }}
+          onPointerUp={(e) => commit(Number((e.target as HTMLInputElement).value))}
+          onKeyUp={(e) => commit(Number((e.target as HTMLInputElement).value))}
+          onBlur={(e) => commit(Number(e.target.value))}
+        />
+      </div>
+      <label className="range-input">
+        <input
+          type="number"
+          inputMode="numeric"
+          aria-label={label + "（输入）"}
+          min={min}
+          max={max}
+          step={step}
+          value={text}
+          disabled={disabled}
+          onChange={(e) => setText(e.target.value)}
+          onBlur={() => commit(Number(text) || min)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              commit(Number(text) || min);
+              e.currentTarget.blur();
+            }
+            if (e.key === "Escape") setText(String(draft));
+          }}
+        />
+        {unit && <em>{unit}</em>}
+      </label>
+    </div>
+  );
+}

@@ -2,6 +2,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from ..domain.faults import Fault
 from ..domain.models import TaskSpec
 
 
@@ -43,6 +44,11 @@ class EvaluateRequest(BaseModel):
     tasks: list[TaskDTO] | None = Field(default=None, min_length=6, max_length=6)
     max_workers: int = Field(default=2, ge=1, le=6, strict=True)
     fail_task_id: Literal["T1", "T2", "T3", "T4", "T5", "T6"] | None = None
+    fail_type: Literal["EXCEPTION", "TIMEOUT", "DATA", "OOM"] = "EXCEPTION"
+    fail_at: int = Field(default=50, ge=0, le=99, strict=True)
+
+    def fault(self) -> Fault | None:
+        return Fault(self.fail_task_id, self.fail_type, self.fail_at) if self.fail_task_id else None
 
     @model_validator(mode="after")
     def complete_ids(self):

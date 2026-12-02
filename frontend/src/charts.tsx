@@ -1,5 +1,6 @@
-import { useMemo } from "react";
-import { label, layout, ms, number } from "./lib";
+import { useMemo, useRef } from "react";
+import type { KeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
+import { label, layout, ms, number, statesAt } from "./lib";
 import type { Plan, Run, Task } from "./types";
 
 const W = 150,
@@ -19,6 +20,9 @@ type ChartProps = {
   onSelect: (id: string) => void;
   onHover: (id: string) => void;
   onTrace?: (key: string) => void;
+  /** 回放时刻（逻辑 ms）；null 表示跟随实时 / 未回放 */
+  scrub: number | null;
+  onScrub: (t: number | null) => void;
 };
 
 /** 祖先 + 后代，用于悬停时高亮整条依赖链 */
@@ -56,6 +60,10 @@ export function Graph(p: ChartProps) {
   const { positions, width, height } = useMemo(() => layout(tasks), [tasks]);
   const byRun = new Map(run?.tasks.map((t) => [t.id, t]) ?? []);
   const byPlan = new Map(plan?.tasks.map((t) => [t.id, t]) ?? []);
+  const moment = useMemo(
+    () => (p.scrub != null ? statesAt(plan, run, p.scrub) : null),
+    [plan, run, p.scrub],
+  );
   const lit = lineage(tasks, hover || selected);
   const focus = hover || selected;
   const cp = cycle.length ? [] : (plan?.critical_path ?? []);
@@ -118,8 +126,9 @@ export function Graph(p: ChartProps) {
         if (!pos) return null;
         const live = byRun.get(t.id),
           planned = byPlan.get(t.id);
-        const status = live?.status ?? "PENDING";
-        const predictedSkip = !run && !!planned?.will_skip;
+        const at = moment?.get(t.id);
+        const status = at?.status ?? live?.status ?? "PENDING";
+        const predictedSkip = !moment && !run && !!planned?.will_skip;
         const isTarget = p.failure === t.id;
         const cls = [
           "node",
@@ -135,8 +144,11 @@ export function Graph(p: ChartProps) {
           live?.actual_start_ms != null
             ? (live.actual_end_ms ?? p.elapsed) - live.actual_start_ms
             : null;
-        const state =
-          status === "RUNNING" && live && live.total_batches > 1
+        const state = at
+          ? status === "RUNNING"
+            ? `${at.stalled ? "卡住" : "执行"} ${Math.floor(at.progress * 100)}%`
+            : label[status]
+          : status === "RUNNING" && live && live.total_batches > 1
             ? `扫描 ${live.progress}/${live.total_batches}`
             : predictedSkip
               ? "预计跳过"
@@ -187,7 +199,13 @@ export function Graph(p: ChartProps) {
               {state}
             </text>
             {isTarget && <rect className="signal" x={W - 12} y="-6" width="12" height="12" />}
-            {status === "RUNNING" && live && live.total_batches > 1 && (
+            {at && status === "RUNNING" && (
+              <g className="node-progress" transform={`translate(14 ${H - 7})`}>
+                <rect width={W - 28} height="3" />
+                <rect width={(W - 28) * at.progress} height="3" className="on" />
+              </g>
+            )}
+            {!at && status === "RUNNING" && live && live.total_batches > 1 && (
               <g className="node-progress" transform={`translate(14 ${H - 7})`}>
                 {Array.from({ length: live.total_batches }, (_, i) => (
                   <rect
@@ -207,8 +225,17 @@ export function Graph(p: ChartProps) {
   );
 }
 
+const STATE_TEXT: Record<string, string> = {
+  PENDING: "等待",
+  SUCCESS: "成功",
+  FAILED: "失败",
+  SKIPPED: "跳过",
+};
+
 export function Timeline(p: ChartProps) {
   const { plan, run } = p;
+  const svgRef = useRef<SVGSVGElement>(null);
+  const dragging = useRef(false);
   const left = 132,
     span = 590,
     rowH = 30,
@@ -231,13 +258,64 @@ export function Timeline(p: ChartProps) {
   const shown = run ? (p.running ? p.elapsed : run.actual_ms) : 0;
   // 两条竖线标签分别朝外侧排布，避免重叠
   const actualRight = !!plan && shown >= plan.parallel_ms;
+  const limit = max / 1.06;
+  const cursor = p.scrub ?? (run ? shown : 0);
+  const moment = p.scrub != null ? statesAt(plan, run, p.scrub) : null;
+  const toTime = (clientX: number) => {
+    const svg = svgRef.current;
+    const ctm = svg?.getScreenCTM();
+    if (!svg || !ctm) return 0;
+    const pt = svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = 0;
+    const v = pt.matrixTransform(ctm.inverse());
+    return Math.round(Math.min(limit, Math.max(0, ((v.x - left) / span) * max)) / 10) * 10;
+  };
+  const grab = (e: ReactPointerEvent<SVGElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragging.current = true;
+    svgRef.current?.setPointerCapture(e.pointerId);
+    p.onScrub(toTime(e.clientX));
+  };
+  const nudge = (e: KeyboardEvent) => {
+    const stepMs = e.shiftKey ? 500 : 100;
+    const keys: Record<string, number> = {
+      ArrowLeft: cursor - stepMs,
+      ArrowRight: cursor + stepMs,
+      Home: 0,
+      End: limit,
+    };
+    if (e.key in keys) {
+      e.preventDefault();
+      p.onScrub(Math.round(Math.min(limit, Math.max(0, keys[e.key]))));
+    } else if (e.key === "Escape") {
+      e.stopPropagation();
+      p.onScrub(null);
+    }
+  };
   return (
-    <svg className="timeline" viewBox={`0 0 780 ${height}`} role="group" aria-label="预计与实际执行时间轴">
+    <svg
+      ref={svgRef}
+      className={"timeline" + (p.scrub != null ? " scrubbing" : "")}
+      viewBox={`0 0 780 ${height}`}
+      role="group"
+      aria-label="预计与实际执行时间轴"
+      onPointerMove={(e) => {
+        if (dragging.current) p.onScrub(toTime(e.clientX));
+      }}
+      onPointerUp={(e) => {
+        dragging.current = false;
+        svgRef.current?.releasePointerCapture(e.pointerId);
+      }}
+    >
       <defs>
         <pattern id="wait" width="5" height="5" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
           <rect width="2" height="5" className="hatch-fill" />
         </pattern>
       </defs>
+      {/* 刻度尺：点击跳到该时刻 */}
+      <rect className="ruler-hit" x={left - 6} y="0" width={span + 12} height={top - 2} onPointerDown={grab} />
       {ticks.map((v) => (
         <g key={v} className="tick">
           <line x1={x(v)} x2={x(v)} y1={top - 6} y2={height - 18} className={v % 1000 ? "minor" : ""} />
@@ -257,8 +335,10 @@ export function Timeline(p: ChartProps) {
           pe = pt.end_ms ?? ps;
         const actual = start != null && end != null ? end - start : null;
         const delta = actual != null && t?.status === "SUCCESS" ? (actual / pt.duration_ms - 1) * 100 : null;
+        const st = moment?.get(pt.id);
         const cls = [
           "row",
+          st ? "at-" + st.status.toLowerCase() : "",
           pt.is_critical ? "critical" : "",
           p.selected === pt.id ? "selected" : "",
           focus && focus !== pt.id ? "dim" : "",
@@ -324,7 +404,11 @@ export function Timeline(p: ChartProps) {
                   : undefined
               }
             >
-              {delta != null
+              {st
+                ? st.status === "RUNNING"
+                  ? `${st.stalled ? "卡住" : "执行"} ${Math.floor(st.progress * 100)}%`
+                  : STATE_TEXT[st.status]
+                : delta != null
                 ? `${delta >= 0 ? "+" : ""}${delta.toFixed(1)}%`
                 : t?.status === "SKIPPED"
                   ? "跳过"
@@ -352,15 +436,34 @@ export function Timeline(p: ChartProps) {
       )}
       {run && (p.running || run.actual_ms > 0) && (
         <g className={"now" + (p.running ? " live" : "")}>
-          <line
-            x1={x(p.running ? p.elapsed : run.actual_ms)}
-            x2={x(p.running ? p.elapsed : run.actual_ms)}
-            y1={top - 4}
-            y2={height - 18}
-          />
+          <line x1={x(shown)} x2={x(shown)} y1={top - 4} y2={height - 18} />
           <text x={x(shown) + (actualRight ? 4 : -4)} y={height - 6} textAnchor={actualRight ? "start" : "end"}>
-            {p.running ? "NOW" : "实际"} {number(Math.round(p.running ? p.elapsed : run.actual_ms))}
+            {p.running ? "NOW" : "实际"} {number(Math.round(shown))}
           </text>
+        </g>
+      )}
+      {plan && (
+        <g
+          className={"cursor" + (p.scrub != null ? " on" : run ? " follow" : " idle")}
+          transform={`translate(${x(cursor)} 0)`}
+          tabIndex={0}
+          role="slider"
+          aria-label="回放时刻：拖动查看任意时刻各任务状态"
+          aria-valuemin={0}
+          aria-valuemax={Math.round(limit)}
+          aria-valuenow={Math.round(cursor)}
+          aria-valuetext={`${number(Math.round(cursor))} 毫秒`}
+          onPointerDown={grab}
+          onKeyDown={nudge}
+        >
+          <rect className="cursor-hit" x="-9" y="0" width="18" height={height - 16} />
+          <line className="cursor-line" x1="0" x2="0" y1={top - 4} y2={height - 18} />
+          <g className="cursor-tag" transform={`translate(${x(cursor) > 700 ? -72 : 0} 0)`}>
+            <rect x="0" y="1" width="72" height="17" />
+            <text x="6" y="13">
+              {p.scrub == null && !run ? "⇠ 拖动回放" : `${number(Math.round(cursor))} ms`}
+            </text>
+          </g>
         </g>
       )}
     </svg>

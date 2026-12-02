@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "./api";
 import { subscribeRun } from "./stream";
-import type { Dataset, HitPage, Plan, Report, Run, Task } from "./types";
+import type { Dataset, FaultType, HitPage, Plan, Report, Run, Task } from "./types";
 
 export const PAGE_SIZE = 8;
 
@@ -10,7 +10,9 @@ export function useWorkbench() {
     [defaults, setDefaults] = useState<Task[]>([]);
   const [dataset, setDataset] = useState<Dataset | null>(null),
     [workers, setWorkers] = useState(2),
-    [failure, setFailure] = useState("");
+    [failure, setFailure] = useState(""),
+    [faultType, setFaultType] = useState<FaultType>("EXCEPTION"),
+    [faultAt, setFaultAt] = useState(50);
   const [plan, setPlan] = useState<Plan | null>(null),
     [evaluatedKey, setEvaluatedKey] = useState("");
   const [run, setRun] = useState<Run | null>(null),
@@ -22,7 +24,9 @@ export function useWorkbench() {
     [cycle, setCycle] = useState<string[]>([]);
   const [connection, setConnection] = useState("READY"),
     [report, setReport] = useState<Report | null>(null),
-    [hits, setHits] = useState<HitPage | null>(null);
+    [hits, setHits] = useState<HitPage | null>(null),
+    [preview, setPreview] = useState<Report | null>(null),
+    [previewHits, setPreviewHits] = useState<HitPage | null>(null);
   const [rule, setRule] = useState(""),
     [level, setLevel] = useState(""),
     [page, setPage] = useState(1);
@@ -34,6 +38,8 @@ export function useWorkbench() {
     tasks,
     workers,
     failure,
+    faultType,
+    faultAt,
     size: dataset?.size,
     seed: dataset?.seed,
   });
@@ -42,8 +48,14 @@ export function useWorkbench() {
   const viewPlan = historical ? (run?.plan ?? plan) : plan;
   const viewTasks = historical ? (run?.config_snapshot ?? tasks) : tasks;
   const body = useMemo(
-    () => ({ tasks, max_workers: workers, fail_task_id: failure || null }),
-    [tasks, workers, failure],
+    () => ({
+      tasks,
+      max_workers: workers,
+      fail_task_id: failure || null,
+      fail_type: faultType,
+      fail_at: faultAt,
+    }),
+    [tasks, workers, failure, faultType, faultAt],
   );
 
   const notify = useCallback((text: string) => setToast(text), []);
@@ -108,6 +120,8 @@ export function useWorkbench() {
             tasks: config.tasks,
             workers: 2,
             failure: "",
+            faultType: "EXCEPTION",
+            faultAt: 50,
             size: data.size,
             seed: data.seed,
           }),
@@ -197,6 +211,31 @@ export function useWorkbench() {
       });
     return () => controller.abort();
   }, [resultId, t4, page, rule, level, fail]);
+
+  // Dry-Run 风控预演：未执行时对当前数据集运行同一套 T4 规则，供结果区预览
+  useEffect(() => {
+    if (!dataset) return;
+    const controller = new AbortController();
+    api<Report>("/dataset/scan-preview", "GET", undefined, controller.signal)
+      .then(setPreview)
+      .catch((e) => {
+        if (!controller.signal.aborted) fail(e);
+      });
+    return () => controller.abort();
+  }, [dataset, fail]);
+  useEffect(() => {
+    if (!dataset || resultId) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({ page: String(page), page_size: String(PAGE_SIZE) });
+    if (rule) params.set("rule", rule);
+    if (level) params.set("level", level);
+    api<HitPage>("/dataset/scan-preview/hits?" + params, "GET", undefined, controller.signal)
+      .then(setPreviewHits)
+      .catch((e) => {
+        if (!controller.signal.aborted) fail(e);
+      });
+    return () => controller.abort();
+  }, [dataset, resultId, page, rule, level, fail]);
 
   async function start() {
     if (dirty || running || busy || historical) return;
@@ -293,6 +332,15 @@ export function useWorkbench() {
     setTasks(structuredClone(defaults));
     setWorkers(2);
     setFailure("");
+    setFaultType("EXCEPTION");
+    setFaultAt(50);
+  }
+  function configureFault(id: string, type: FaultType, at: number) {
+    if (running) return;
+    leaveHistory();
+    setFailure(id);
+    setFaultType(type);
+    setFaultAt(at);
   }
   function changeWorkers(n: number) {
     if (running) return;
@@ -312,6 +360,11 @@ export function useWorkbench() {
     setWorkers: changeWorkers,
     failure,
     setFailure: changeFailure,
+    faultType,
+    faultAt,
+    configureFault,
+    preview,
+    previewHits,
     plan: viewPlan,
     run,
     history,

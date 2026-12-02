@@ -2,7 +2,7 @@
 
 ## Domain Python
 `app.domain.models.TaskSpec` frozen dataclass: id:str, name:str, duration_ms:int, deps:tuple[str,...], duration_mode:str='FIXED'. `default_tasks() -> list[TaskSpec]`.
-`app.domain.planner.evaluate(tasks: list[TaskSpec], max_workers:int=2, rows:int=3000, fail_task_id:str|None=None) -> dict`.
+`app.domain.planner.evaluate(tasks: list[TaskSpec], max_workers:int=2, rows:int=3000, fail_task_id:str|None=None, fault:Fault|None=None) -> dict`. `Fault(task_id, type="EXCEPTION"|"TIMEOUT"|"DATA"|"OOM", at=0..99)` 定义于 `app.domain.faults`；故障节点占用 `at%` 的预估耗时（TIMEOUT 占用到超时上限 预估×3+1500 ms）。plan 增加 `fault:{task_id,type,label,at}|null`。
 `app.domain.dag.Dag(tasks)` exposes `nodes` (dict id->TaskSpec), `parents`/`children` (dict id->set[str]), `order` list[str], `descendants(id)->set[str]`, `width()->int`.
 `GraphError(ValueError)` has `.cycle: list[str]` (empty for other validation).
 `app.domain.models.transition(old:str,new:str)->str` validates legal transitions; IllegalTransition exception.
@@ -11,7 +11,7 @@ Planner returns JSON: serial_ms, parallel_ms, lower_bound_ms, speedup, graph_wid
 ## HTTP JSON
 GET /api/tasks -> {tasks:TaskDTO[]}; PUT /api/tasks accepts {tasks:TaskDTO[]}.
 TaskDTO id,name,duration_ms,deps:string[],duration_mode:'FIXED'|'DYNAMIC'. T4 id controls real scanning regardless duration_mode. IDs fixed T1..T6, names editable. Dynamic mode only T4.
-POST /api/schedule/evaluate; POST /api/runs: {tasks?:TaskDTO[],max_workers:1..6,fail_task_id?:string|null}. Evaluate -> planner output. Start -> 202 {run_id}.
+POST /api/schedule/evaluate; POST /api/runs: {tasks?:TaskDTO[],max_workers:1..6,fail_task_id?:string|null,fail_type?:"EXCEPTION"|"TIMEOUT"|"DATA"|"OOM"=EXCEPTION,fail_at?:0..99=50}. Evaluate -> planner output. Start -> 202 {run_id}.
 GET /api/dataset/summary -> {size,seed,accounts,total_amount_cents,by_type:{BUY,SELL,TRANSFER},by_risk:{LOW,MEDIUM,HIGH}}.
 POST /api/dataset/reset {size:1000..5000,seed:int} -> same summary.
 GET /api/runs -> {runs:RunSnapshot[]}.
@@ -20,6 +20,8 @@ TaskRun {id,name,status,actual_start_ms:number|null,actual_end_ms:number|null,er
 GET /api/runs/{id}/events SSE: event snapshot/task.updated/run.completed/progress, id seq, data is FULL RunSnapshot for every event. Subscription before snapshot; durable seq; Last-Event-ID replay; heartbeat. Frontend closes at completion and falls back to polling after 3 errors.
 GET /api/runs/{id}/risk-report -> {status:'PENDING'|'READY'|'UNAVAILABLE',scanned,hit_count,total_amount_cents,by_rule:{R1,R2,R3,R4},by_level:{MEDIUM,HIGH},rules:[{code,name,description,severity}]}.
 GET /api/runs/{id}/risk-hits?rule=&level=&page=1&page_size=8 -> {items:[{txn_id,account_id,txn_type,amount_cents,risk_level,trade_time,rules:string[],score,severity}],total,page,page_size}.
+GET /api/dataset/scan-preview -> Dry-Run 风控预演，与 risk-report 同形，另含 preview:true；报告均含 by_type:{BUY,SELL,TRANSFER} 与 top_accounts:[{account_id,risk_level,count,amount_cents,rules}]。不落库。
+GET /api/dataset/scan-preview/hits?rule=&level=&page=&page_size= -> 与 risk-hits 同形。
 Problem JSON {type,title,status,detail,cycle?:string[]} for 422/409/404, validation errors normalized.
 
 ## Persistence/behavior

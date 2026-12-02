@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from ..domain.risk_rules import RULES
+from ..domain.risk_rules import summarize
 from .seed import generate
 
 
@@ -164,20 +164,9 @@ class Repository:
     def report(self, id: str) -> dict[str, Any]:
         state = self.get_run(id)
         hits = self.all_hits(id)
-        by_rule = Counter(r for hit in hits for r in hit["rules"])
-        by_severity = Counter(h["severity"] for h in hits)
         t4 = next(t for t in state["tasks"] if t["id"] == "T4")
-        return {
-            "run_id": id,
-            "scanned": state["dataset"]["size"] if t4["status"] == "SUCCESS" else 0,
-            "hit_count": len(hits),
-            "hit_transactions": len(hits),
-            "risk_amount_cents": sum(h["amount_cents"] for h in hits),
-            "affected_accounts": len({h["account_id"] for h in hits}),
-            "by_rule": {r: by_rule[r] for r in RULES},
-            "by_severity": {s: by_severity[s] for s in ["HIGH", "MEDIUM"]},
-            "rules": [{"rule": r, **v, "count": by_rule[r]} for r, v in RULES.items()],
-        }
+        scanned = state["dataset"]["size"] if t4["status"] == "SUCCESS" else 0
+        return {"run_id": id, **summarize(hits, scanned)}
 
     def recover(self):
         for snapshot in self.list_runs():

@@ -24,7 +24,10 @@ export type PlanTask = {
   will_skip: boolean;
   estimate: { method: string; rows: number; duration_ms: number };
 };
+export type FaultType = "EXCEPTION" | "TIMEOUT" | "DATA" | "OOM";
+export type Fault = { task_id: string; type: FaultType; label: string; at: number };
 export type Plan = {
+  fault?: Fault | null;
   serial_ms: number;
   parallel_ms: number;
   dependency_ms: number;
@@ -62,6 +65,7 @@ export type Run = {
   status: "RUNNING" | "SUCCEEDED" | "FAILED";
   max_workers: number;
   fail_task_id: string | null;
+  fault?: Fault | null;
   started_at: string;
   finished_at: string | null;
   actual_ms: number;
@@ -83,7 +87,17 @@ export type Hit = {
   score: number;
   severity: "HIGH" | "MEDIUM";
 };
+export type TopAccount = {
+  account_id: string;
+  risk_level: string;
+  count: number;
+  amount_cents: number;
+  rules: string[];
+};
 export type Report = {
+  preview?: boolean;
+  by_type?: Record<string, number>;
+  top_accounts?: TopAccount[];
   scanned: number;
   hit_count: number;
   hit_transactions: number;

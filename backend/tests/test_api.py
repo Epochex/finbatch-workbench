@@ -129,3 +129,30 @@ def test_scan_commit_failure_marks_task_failed_and_keeps_independent_branch(clie
     assert tasks["T5"]["status"] == "SUCCESS"
     assert tasks["T6"]["status"] == "SKIPPED"
     assert client.get(f"/api/runs/{id}/risk-hits").json()["total"] == 0
+
+
+@pytest.mark.parametrize("kind", ["EXCEPTION", "TIMEOUT", "DATA", "OOM"])
+def test_fault_types_fail_with_their_message_and_skip_descendants(client, kind):
+    body = {"fail_task_id": "T4", "fail_type": kind, "fail_at": 30}
+    plan = client.post("/api/schedule/evaluate", json=body).json()
+    assert plan["fault"]["type"] == kind
+    state = finish(client, client.post("/api/runs", json=body).json()["run_id"])
+    tasks = {t["id"]: t for t in state["tasks"]}
+    assert tasks["T4"]["status"] == "FAILED"
+    assert tasks["T6"]["status"] == "SKIPPED"
+    assert tasks["T5"]["status"] == "SUCCESS"
+    assert "30%" in tasks["T4"]["error"]
+    assert state["fault"]["at"] == 30
+    # T4 在 30% 处失败：6 批中已完成 1 批
+    assert tasks["T4"]["progress"] == 1
+
+
+def test_scan_preview_matches_executed_report(client):
+    preview = client.get("/api/dataset/scan-preview").json()
+    assert preview["preview"] is True and preview["scanned"] == 3000
+    page = client.get("/api/dataset/scan-preview/hits?rule=R4&page_size=5").json()
+    assert page["total"] == preview["by_rule"]["R4"] and len(page["items"]) <= 5
+    state = finish(client, client.post("/api/runs", json={}).json()["run_id"])
+    report = client.get(f"/api/runs/{state['id']}/risk-report").json()
+    for key in ["hit_transactions", "risk_amount_cents", "by_rule", "by_severity", "by_type", "top_accounts"]:
+        assert preview[key] == report[key]
