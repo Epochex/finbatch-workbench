@@ -122,3 +122,11 @@ export type HitPage = {
   page: number;
   page_size: number;
 };
+export type RiskExport = {
+  run_id: string;
+  filename: string;
+  media_type: "text/csv;charset=utf-8";
+  content: string;
+  exported_count: number;
+  amount_cents: number;
+};

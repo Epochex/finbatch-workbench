@@ -1,5 +1,5 @@
 var g={"app/__init__.py":`
-__version__ = "1.6.0"
+__version__ = "1.7.0"
 `,"app/browser.py":`"""Browser transport for the existing Python domain, executor and SQLite store."""
 
 import json
@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .data.repository import Repository
 from .domain.dag import GraphError
+from .domain.exports import risk_export, validate_export_filters
 from .domain.faults import Fault
 from .domain.models import TaskSpec, default_tasks
 from .domain.planner import evaluate
@@ -131,6 +132,17 @@ class BrowserRuntime:
                     **summarize(self.preview_hits(), repo.summary()["size"]),
                 }
             parts = route.strip("/").split("/")
+            if len(parts) == 3 and parts[0] == "runs" and parts[2] == "risk-export":
+                filters = parse_qs(url.query, keep_blank_values=True)
+                rule = filters.get("rule", [None])[-1]
+                level = filters.get("level", [None])[-1]
+                validate_export_filters(rule, level)
+                state = repo.get_run(parts[1])
+                if state is None:
+                    raise BrowserError("运行不存在", 404)
+                if not any(task["id"] == "T4" and task["status"] == "SUCCESS" for task in state["tasks"]):
+                    raise BrowserError("T4 尚未成功完成，暂不可导出", 409)
+                return risk_export(parts[1], repo.all_hits(parts[1]), rule, level)
             if parts[:2] == ["dataset", "scan-preview"] and parts[-1] == "hits":
                 hits = self.preview_hits()
             elif len(parts) >= 2 and parts[0] == "runs":
@@ -188,9 +200,12 @@ class BrowserRuntime:
 import sqlite3
 import threading
 from collections import Counter
+from collections.abc import Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from ..domain.risk_rules import summarize
@@ -201,11 +216,20 @@ def dump(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
+@dataclass(frozen=True)
+class DatasetSnapshot:
+    revision: int
+    size: int
+    seed: int
+    rows: tuple[Mapping[str, Any], ...]
+
+
 class Repository:
     def __init__(self, path: str):
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        self._dataset_revision = 0
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript("""
@@ -256,7 +280,19 @@ class Repository:
             con.execute(
                 "INSERT OR REPLACE INTO settings VALUES ('dataset',?)", (dump({"seed": seed, "size": size}),)
             )
+            self._dataset_revision += 1
         return self.summary()
+
+    def dataset_snapshot(self, known_revision: int | None = None) -> DatasetSnapshot | None:
+        """Capture metadata and rows in one critical section; scanning happens after release."""
+        with self.lock:
+            if known_revision == self._dataset_revision:
+                return None
+            meta = json.loads(
+                self.conn.execute("SELECT value FROM settings WHERE key='dataset'").fetchone()[0]
+            )
+            rows = tuple(MappingProxyType(row) for row in self.rows())
+            return DatasetSnapshot(self._dataset_revision, meta["size"], meta["seed"], rows)
 
     def summary(self) -> dict[str, Any]:
         with self.lock:
@@ -485,6 +521,87 @@ class Dag:
             return False
 
         return len(self.nodes) - sum(augment(n, set()) for n in self.order)
+`,"app/domain/exports.py":`"""Deterministic CSV export of immutable batch hits, with integer-cent amounts."""
+
+import csv
+import io
+from collections.abc import Mapping, Sequence
+from typing import Any, Literal, TypedDict
+from uuid import NAMESPACE_URL, uuid5
+
+
+class RiskExport(TypedDict):
+    run_id: str
+    filename: str
+    media_type: Literal["text/csv;charset=utf-8"]
+    content: str
+    exported_count: int
+    amount_cents: int
+
+
+FIELDS = (
+    "txn_id",
+    "account_id",
+    "txn_type",
+    "amount_cents",
+    "risk_level",
+    "trade_time",
+    "rules",
+    "score",
+    "severity",
+)
+
+
+def validate_export_filters(rule: str | None, level: str | None) -> None:
+    if rule is not None and rule not in {"R1", "R2", "R3", "R4"}:
+        raise ValueError("规则须为 R1 至 R4")
+    if level is not None and level not in {"HIGH", "MEDIUM"}:
+        raise ValueError("风险等级须为 HIGH 或 MEDIUM")
+
+
+def _text(value: str) -> str:
+    # Prefix rather than strip: retain every original character for later review.
+    stripped = value.lstrip()
+    whitespace = value[: len(value) - len(stripped)]
+    if stripped.startswith(("=", "+", "-", "@")) or "\\t" in whitespace or "\\r" in whitespace:
+        return "'" + value
+    return value
+
+
+def risk_export(
+    run_id: str,
+    hits: Sequence[Mapping[str, Any]],
+    rule: str | None = None,
+    level: str | None = None,
+) -> RiskExport:
+    validate_export_filters(rule, level)
+    selected = [
+        hit
+        for hit in hits
+        if (rule is None or rule in hit["rules"]) and (level is None or level == hit["severity"])
+    ]
+    output = io.StringIO(newline="")
+    output.write("\\ufeff")
+    writer = csv.writer(output, lineterminator="\\r\\n")
+    writer.writerow(FIELDS)
+    for hit in selected:
+        writer.writerow(
+            [
+                hit[field]
+                if field in {"amount_cents", "score"}
+                else _text("|".join(hit["rules"]) if field == "rules" else str(hit[field]))
+                for field in FIELDS
+            ]
+        )
+    suffix = "".join(f"-{value}" for value in (rule, level) if value is not None)
+    return {
+        "run_id": run_id,
+        "filename": f"finbatch-{uuid5(NAMESPACE_URL, run_id)}-risk{suffix}.csv",
+        "media_type": "text/csv;charset=utf-8",
+        "content": output.getvalue(),
+        "exported_count": len(selected),
+        "amount_cents": sum(int(hit["amount_cents"]) for hit in selected),
+    }
 `,"app/domain/faults.py":`"""故障注入的纯领域定义：类型、触发进度，以及它对排程与执行的时间影响。
 
 预演（planner）与执行器（engine）共用这里的口径，保证预计终止时刻与实际一致。
@@ -1157,6 +1274,81 @@ class RunRepository(Protocol):
     def publish(
         self, snapshot: dict[str, Any], type: str, hits: list[dict[str, Any]] | None = None
     ) -> dict[str, Any]: ...
+`,"app/engine/preview.py":`"""Snapshot-based preview cache, owned by one application's event loop."""
+
+import asyncio
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from ..data.repository import DatasetSnapshot, Repository
+
+
+@dataclass(frozen=True)
+class PreviewResult:
+    revision: int
+    scanned: int
+    hits: list[dict[str, Any]]
+
+
+class PreviewCache:
+    def __init__(self, repo: Repository, scan: Callable[[list[dict]], list[dict]]):
+        self.repo = repo
+        self.scan = scan
+        self._cached: PreviewResult | None = None
+        self._pending: dict[int, asyncio.Task[PreviewResult]] = {}
+        self._captures: set[asyncio.Task[DatasetSnapshot | None]] = set()
+        self._closed = False
+
+    async def get(self) -> PreviewResult:
+        if self._closed:
+            raise RuntimeError("Preview cache is closed")
+        cached = self._cached
+        capture = asyncio.create_task(
+            asyncio.to_thread(self.repo.dataset_snapshot, cached.revision if cached is not None else None)
+        )
+        self._captures.add(capture)
+        capture.add_done_callback(self._capture_done)
+        snapshot = await asyncio.shield(capture)
+        if self._closed:
+            raise RuntimeError("Preview cache is closed")
+        if snapshot is None:
+            assert cached is not None
+            return cached
+        if self._cached is not None and self._cached.revision == snapshot.revision:
+            return self._cached
+        # No await between lookup and publication: callers on this loop share one flight.
+        task = self._pending.get(snapshot.revision)
+        if task is None:
+            task = asyncio.create_task(self._fill(snapshot))
+            self._pending[snapshot.revision] = task
+            # A disconnected caller must neither cancel shared work nor leave an unobserved error.
+            task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+        return await asyncio.shield(task)
+
+    def _capture_done(self, task: asyncio.Task[DatasetSnapshot | None]):
+        self._captures.discard(task)
+        if not task.cancelled():
+            task.exception()
+
+    async def _fill(self, snapshot: DatasetSnapshot) -> PreviewResult:
+        try:
+            result = await asyncio.to_thread(self._scan, snapshot)
+            # Keep only the newest completed revision; an old flight cannot evict newer output.
+            if self._cached is None or result.revision > self._cached.revision:
+                self._cached = result
+            return result
+        finally:
+            self._pending.pop(snapshot.revision, None)
+
+    def _scan(self, snapshot: DatasetSnapshot) -> PreviewResult:
+        hits = self.scan([dict(row) for row in snapshot.rows])
+        return PreviewResult(snapshot.revision, snapshot.size, hits)
+
+    async def close(self):
+        self._closed = True
+        await asyncio.gather(*self._captures, return_exceptions=True)
+        await asyncio.gather(*self._pending.values(), return_exceptions=True)
 `,"app/engine/scanner.py":`"""Optional C++ scanning adapter; pure Python remains the reference implementation."""
 
 import os
@@ -1241,9 +1433,9 @@ def scan(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             raise RuntimeError("C++ 扫描器尚未构建，请运行 python scripts/build_native.py")
         return python_scan(rows)
     return _load(str(path)).scan(rows)
-`};const k=new URL("/runtime/pyodide/pyodide.mjs",self.location.href).href,y="finbatch-python-v1",p="/finbatch.db",m=globalThis,d=new Set,w=n=>d.forEach(e=>e.postMessage(n));let s,u,c,l=Promise.resolve();async function T(){return new Promise((n,e)=>{const t=indexedDB.open(y,1);t.onupgradeneeded=()=>t.result.createObjectStore("database"),t.onsuccess=()=>n(t.result),t.onerror=()=>e(t.error)})}async function N(){return new Promise((n,e)=>{const t=u.transaction("database").objectStore("database").get("sqlite");t.onsuccess=()=>n(t.result),t.onerror=()=>e(t.error)})}function i(){clearTimeout(c);const n=async()=>{const e=s.runPython("runtime.repository.conn.serialize()"),t=e.toJs().slice();e.destroy(),await new Promise((r,f)=>{const a=u.transaction("database","readwrite");a.objectStore("database").put(t.buffer,"sqlite"),a.oncomplete=()=>r(),a.onerror=()=>f(a.error),a.onabort=()=>f(a.error??new Error("浏览器记录保存中断"))})};return l=l.then(n,n),l}async function b(n){const e=JSON.parse(n);e.status!=="RUNNING"?await i().catch(o):(clearTimeout(c),c=setTimeout(()=>{i().catch(o)},250)),w({type:"snapshot",run:e})}function o(n){w({type:"storage-error",error:{detail:"运行记录保存失败："+String(n)}})}async function v(){u=await T();const[n,e]=await Promise.all([import(k),N()]);s=await n.loadPyodide();for(const[t,r]of Object.entries(g))s.FS.mkdirTree("/python/"+t.slice(0,t.lastIndexOf("/"))),s.FS.writeFile("/python/"+t,r);e&&s.FS.writeFile(p,new Uint8Array(e)),s.globals.set("emit_state",t=>{queueMicrotask(()=>{b(t).catch(o)})}),s.runPython(`
+`};const k=new URL("/runtime/pyodide/pyodide.mjs",self.location.href).href,y="finbatch-python-v1",f="/finbatch.db",m=globalThis,d=new Set,w=n=>d.forEach(e=>e.postMessage(n));let s,u,c,l=Promise.resolve();async function T(){return new Promise((n,e)=>{const t=indexedDB.open(y,1);t.onupgradeneeded=()=>t.result.createObjectStore("database"),t.onsuccess=()=>n(t.result),t.onerror=()=>e(t.error)})}async function N(){return new Promise((n,e)=>{const t=u.transaction("database").objectStore("database").get("sqlite");t.onsuccess=()=>n(t.result),t.onerror=()=>e(t.error)})}function i(){clearTimeout(c);const n=async()=>{const e=s.runPython("runtime.repository.conn.serialize()"),t=e.toJs().slice();e.destroy(),await new Promise((r,p)=>{const a=u.transaction("database","readwrite");a.objectStore("database").put(t.buffer,"sqlite"),a.oncomplete=()=>r(),a.onerror=()=>p(a.error),a.onabort=()=>p(a.error??new Error("浏览器记录保存中断"))})};return l=l.then(n,n),l}async function v(n){const e=JSON.parse(n);e.status!=="RUNNING"?await i().catch(o):(clearTimeout(c),c=setTimeout(()=>{i().catch(o)},250)),w({type:"snapshot",run:e})}function o(n){w({type:"storage-error",error:{detail:"运行记录保存失败："+String(n)}})}async function b(){u=await T();const[n,e]=await Promise.all([import(k),N()]);s=await n.loadPyodide();for(const[t,r]of Object.entries(g))s.FS.mkdirTree("/python/"+t.slice(0,t.lastIndexOf("/"))),s.FS.writeFile("/python/"+t,r);e&&s.FS.writeFile(f,new Uint8Array(e)),s.globals.set("emit_state",t=>{queueMicrotask(()=>{v(t).catch(o)})}),s.runPython(`
 import sys
 sys.path.insert(0, '/python')
 from app.browser import BrowserRuntime
-runtime = BrowserRuntime('${p}', emit_state)
-  `),await i()}async function R(){return new Promise((n,e)=>{navigator.locks.request(y,{ifAvailable:!0},async t=>{if(!t){e(new Error("另一个版本的工作台正在运行，请关闭其他工作台页面后刷新"));return}try{await v(),n(),await new Promise(()=>{})}catch(r){e(r)}}).catch(e)})}const E=R();E.catch(()=>{});let _=Promise.resolve();function S(n,e){if(n.disconnect){d.delete(e),e.close?.();return}_=_.then(async()=>{try{await E,s.globals.set("request_payload",JSON.stringify(n));const t=await s.runPythonAsync("await runtime.request_json(request_payload)"),r=JSON.parse(String(t));!r.error&&n.method!=="GET"&&n.path!=="/schedule/evaluate"&&await i().catch(o),e.postMessage({type:"response",id:n.id,...r})}catch(t){e.postMessage({type:"response",id:n.id,error:{detail:String(t),status:500}})}})}function h(n){d.add(n),n.onmessage=e=>S(e.data,n),n.start?.()}"onconnect"in globalThis?m.onconnect=n=>h(n.ports[0]):h(m);
+runtime = BrowserRuntime('${f}', emit_state)
+  `),await i()}async function R(){return new Promise((n,e)=>{navigator.locks.request(y,{ifAvailable:!0},async t=>{if(!t){e(new Error("另一个版本的工作台正在运行，请关闭其他工作台页面后刷新"));return}try{await b(),n(),await new Promise(()=>{})}catch(r){e(r)}}).catch(e)})}const E=R();E.catch(()=>{});let _=Promise.resolve();function S(n,e){if(n.disconnect){d.delete(e),e.close?.();return}_=_.then(async()=>{try{await E,s.globals.set("request_payload",JSON.stringify(n));const t=await s.runPythonAsync("await runtime.request_json(request_payload)"),r=JSON.parse(String(t));!r.error&&n.method!=="GET"&&n.path!=="/schedule/evaluate"&&await i().catch(o),e.postMessage({type:"response",id:n.id,...r})}catch(t){e.postMessage({type:"response",id:n.id,error:{detail:String(t),status:500}})}})}function h(n){d.add(n),n.onmessage=e=>S(e.data,n),n.start?.()}"onconnect"in globalThis?m.onconnect=n=>h(n.ports[0]):h(m);

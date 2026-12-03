@@ -16,6 +16,7 @@ from . import __version__
 from .api.schemas import DatasetRequest, EvaluateRequest, TaskConfig
 from .data.repository import Repository
 from .domain.dag import GraphError
+from .domain.exports import RiskExport, risk_export, validate_export_filters
 from .domain.models import default_tasks
 from .domain.planner import evaluate
 from .domain.risk_rules import page_hits, summarize
@@ -29,6 +30,12 @@ def create_app(db_path: str | None = None, time_scale: float | None = None) -> F
     scale = float(os.getenv("TIME_SCALE", "1")) if time_scale is None else time_scale
     if not math.isfinite(scale) or scale <= 0:
         raise ValueError("TIME_SCALE 须为正有限数")
+    export_jobs: set[asyncio.Task[RiskExport]] = set()
+
+    def export_finished(job: asyncio.Task[RiskExport]) -> None:
+        export_jobs.discard(job)
+        if not job.cancelled():
+            job.exception()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -42,9 +49,13 @@ def create_app(db_path: str | None = None, time_scale: float | None = None) -> F
         finally:
             # Cancelled requests may still be draining a reset thread during server shutdown.
             async with app.state.manager.lock:
-                await app.state.manager.close()
-                await app.state.preview.close()
-                repo.close()
+                try:
+                    await app.state.manager.close()
+                finally:
+                    try:
+                        await asyncio.gather(app.state.preview.close(), *export_jobs, return_exceptions=True)
+                    finally:
+                        repo.close()
 
     app = FastAPI(title="FinBatch Workbench", version=__version__, lifespan=lifespan)
 
@@ -167,6 +178,21 @@ def create_app(db_path: str | None = None, time_scale: float | None = None) -> F
     ):
         require_run(id)
         return page_hits(repo().all_hits(id), rule, level, page, page_size)
+
+    @app.get("/api/runs/{id}/risk-export")
+    async def export_risk(id: str, rule: str | None = None, level: str | None = None):
+        try:
+            validate_export_filters(rule, level)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        state = require_run(id)
+        if not any(task["id"] == "T4" and task["status"] == "SUCCESS" for task in state["tasks"]):
+            raise HTTPException(409, "T4 尚未成功完成，暂不可导出")
+        # The worker may outlive a disconnected caller; lifespan owns its SQLite access.
+        job = asyncio.create_task(asyncio.to_thread(lambda: risk_export(id, repo().all_hits(id), rule, level)))
+        export_jobs.add(job)
+        job.add_done_callback(export_finished)
+        return await asyncio.shield(job)
 
     @app.get("/api/dataset/scan-preview")
     async def scan_preview():
