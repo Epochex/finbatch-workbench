@@ -3,7 +3,9 @@ import csv
 import io
 import json
 import re
+import threading
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -168,6 +170,73 @@ def test_http_materializes_export_outside_request_event_loop(exported_app, monke
     monkeypatch.setattr(main_module, "risk_export", off_loop_csv)
     assert client.get(f"/api/runs/{RUN_ID}/risk-export").json()["exported_count"] == 122
     assert loops == [None, None]
+
+
+@pytest.mark.parametrize("fail_read", [False, True])
+def test_shutdown_drains_export_after_request_is_cancelled(tmp_path, monkeypatch, fail_read):
+    async def exercise():
+        app = create_app(db_path=str(tmp_path / "shutdown.db"))
+        lifespan = app.router.lifespan_context(app)
+        await lifespan.__aenter__()
+        repo = app.state.repo
+        repo.publish(
+            {
+                "id": RUN_ID,
+                "started_at": "2026-12-03",
+                "status": "SUCCEEDED",
+                "tasks": [{"id": "T4", "status": "SUCCESS"}],
+            },
+            "run.completed",
+            [hit()],
+        )
+        all_hits = repo.all_hits
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+        finished = asyncio.Event()
+        release = threading.Event()
+        worker_errors = []
+
+        def held_hits(run_id):
+            loop.call_soon_threadsafe(entered.set)
+            try:
+                if not release.wait(5):
+                    raise TimeoutError("Export test barrier was not released")
+                rows = all_hits(run_id)
+                if fail_read:
+                    raise OSError("Export read failed after cancellation")
+                return rows
+            except Exception as exc:
+                worker_errors.append(exc)
+                raise
+            finally:
+                loop.call_soon_threadsafe(finished.set)
+
+        monkeypatch.setattr(repo, "all_hits", held_hits)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+            request = asyncio.create_task(client.get(f"/api/runs/{RUN_ID}/risk-export"))
+            shutdown = None
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                request.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await request
+                shutdown = asyncio.create_task(lifespan.__aexit__(None, None, None))
+                completed, _ = await asyncio.wait({shutdown}, timeout=0.05)
+                waited_for_export = not completed
+            finally:
+                release.set()
+                if shutdown is None:
+                    await lifespan.__aexit__(None, None, None)
+                else:
+                    await asyncio.wait_for(shutdown, 2)
+                await asyncio.wait_for(finished.wait(), 2)
+            assert waited_for_export, "Shutdown closed SQLite while a cancelled export still owned a read"
+            if fail_read:
+                assert len(worker_errors) == 1 and isinstance(worker_errors[0], OSError)
+            else:
+                assert worker_errors == []
+
+    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize(

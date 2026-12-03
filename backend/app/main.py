@@ -16,7 +16,7 @@ from . import __version__
 from .api.schemas import DatasetRequest, EvaluateRequest, TaskConfig
 from .data.repository import Repository
 from .domain.dag import GraphError
-from .domain.exports import risk_export, validate_export_filters
+from .domain.exports import RiskExport, risk_export, validate_export_filters
 from .domain.models import default_tasks
 from .domain.planner import evaluate
 from .domain.risk_rules import page_hits, summarize
@@ -29,6 +29,12 @@ def create_app(db_path: str | None = None, time_scale: float | None = None) -> F
     scale = float(os.getenv("TIME_SCALE", "1")) if time_scale is None else time_scale
     if not math.isfinite(scale) or scale <= 0:
         raise ValueError("TIME_SCALE 须为正有限数")
+    export_jobs: set[asyncio.Task[RiskExport]] = set()
+
+    def export_finished(job: asyncio.Task[RiskExport]) -> None:
+        export_jobs.discard(job)
+        if not job.cancelled():
+            job.exception()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -36,9 +42,17 @@ def create_app(db_path: str | None = None, time_scale: float | None = None) -> F
         repo.recover()
         app.state.repo = repo
         app.state.manager = RunManager(repo, scale)
-        yield
-        await app.state.manager.close()
-        repo.close()
+        try:
+            yield
+        finally:
+            try:
+                await app.state.manager.close()
+            finally:
+                try:
+                    if export_jobs:
+                        await asyncio.gather(*export_jobs, return_exceptions=True)
+                finally:
+                    repo.close()
 
     app = FastAPI(title="FinBatch Workbench", version=__version__, lifespan=lifespan)
 
@@ -157,7 +171,11 @@ def create_app(db_path: str | None = None, time_scale: float | None = None) -> F
         state = require_run(id)
         if not any(task["id"] == "T4" and task["status"] == "SUCCESS" for task in state["tasks"]):
             raise HTTPException(409, "T4 尚未成功完成，暂不可导出")
-        return await asyncio.to_thread(lambda: risk_export(id, repo().all_hits(id), rule, level))
+        # The worker may outlive a disconnected caller; lifespan owns its SQLite access.
+        job = asyncio.create_task(asyncio.to_thread(lambda: risk_export(id, repo().all_hits(id), rule, level)))
+        export_jobs.add(job)
+        job.add_done_callback(export_finished)
+        return await asyncio.shield(job)
 
     preview_cache: dict[tuple[int, int], list[dict]] = {}
 
