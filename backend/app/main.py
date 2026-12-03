@@ -20,6 +20,7 @@ from .domain.models import default_tasks
 from .domain.planner import evaluate
 from .domain.risk_rules import page_hits, summarize
 from .engine.executor import RunManager
+from .engine.preview import PreviewCache
 from .engine.scanner import scan
 
 
@@ -35,9 +36,15 @@ def create_app(db_path: str | None = None, time_scale: float | None = None) -> F
         repo.recover()
         app.state.repo = repo
         app.state.manager = RunManager(repo, scale)
-        yield
-        await app.state.manager.close()
-        repo.close()
+        app.state.preview = PreviewCache(repo, scan)
+        try:
+            yield
+        finally:
+            # Cancelled requests may still be draining a reset thread during server shutdown.
+            async with app.state.manager.lock:
+                await app.state.manager.close()
+                await app.state.preview.close()
+                repo.close()
 
     app = FastAPI(title="FinBatch Workbench", version=__version__, lifespan=lifespan)
 
@@ -108,7 +115,21 @@ def create_app(db_path: str | None = None, time_scale: float | None = None) -> F
     async def reset(body: DatasetRequest):
         async with manager().lock:
             check_idle()
-            return repo().reset(body.size, body.seed)
+            worker = asyncio.create_task(asyncio.to_thread(repo().reset, body.size, body.seed))
+            try:
+                return await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                # A thread cannot be cancelled: retain run exclusion until its mutation finishes.
+                while not worker.done():
+                    try:
+                        await asyncio.shield(worker)
+                    except asyncio.CancelledError:
+                        continue
+                    except Exception:
+                        break
+                if not worker.cancelled():
+                    worker.exception()
+                raise
 
     @app.post("/api/schedule/evaluate")
     async def evaluate_schedule(body: EvaluateRequest):
@@ -147,21 +168,11 @@ def create_app(db_path: str | None = None, time_scale: float | None = None) -> F
         require_run(id)
         return page_hits(repo().all_hits(id), rule, level, page, page_size)
 
-    preview_cache: dict[tuple[int, int], list[dict]] = {}
-
-    def preview_hits() -> list[dict]:
-        meta = repo().summary()
-        key = (meta["size"], meta["seed"])
-        if key not in preview_cache:
-            preview_cache.clear()
-            preview_cache[key] = scan(repo().rows())
-        return preview_cache[key]
-
     @app.get("/api/dataset/scan-preview")
     async def scan_preview():
         """Dry-Run 阶段的风控预演：对当前数据集运行 T4 同一套规则，不落库、不生成批次。"""
-        hits = await asyncio.to_thread(preview_hits)
-        return {"run_id": None, "preview": True, **summarize(hits, repo().summary()["size"])}
+        result = await app.state.preview.get()
+        return {"run_id": None, "preview": True, **summarize(result.hits, result.scanned)}
 
     @app.get("/api/dataset/scan-preview/hits")
     async def scan_preview_hits(
@@ -170,8 +181,8 @@ def create_app(db_path: str | None = None, time_scale: float | None = None) -> F
         page: int = Query(default=1, ge=1),
         page_size: int = Query(default=8, ge=1, le=100),
     ):
-        hits = await asyncio.to_thread(preview_hits)
-        return page_hits(hits, rule, level, page, page_size)
+        result = await app.state.preview.get()
+        return page_hits(result.hits, rule, level, page, page_size)
 
     @app.get("/api/runs/{id}/events")
     async def events(id: str, request: Request, last_event_id: str | None = Header(default=None)):
