@@ -141,6 +141,25 @@ flowchart TB
 
 ## 开发、验证与部署
 
-开发环境、测试命令、配置项、Docker 和 Pages 发布步骤统一见 [开发、验证与部署](docs/development.md)。[GitHub Actions](https://github.com/Epochex/finbatch-workbench/actions/workflows/ci.yml) 在 Windows、Linux 检查后端，并完成前端构建、浏览器回归与交付包启动验证；通过后发布公网演示，再检查公网完整流程。
+开发环境、测试命令、配置项、Docker 和 Pages 发布步骤统一见 [开发、验证与部署](docs/development.md)。
+
+## CI/CD 与多维度测试
+
+[CI & Pages](https://github.com/Epochex/finbatch-workbench/actions/workflows/ci.yml) 由 `main` 推送、PR 和手动操作触发，同一分支的新运行取消旧运行。验收分三层：**源码正确性**（双平台后端、前端测试与类型检查）→ **交付可运行性**（两种构建、真实浏览器、ZIP 新环境启动）→ **公网可用性**（部署后重跑浏览器流程）。PR 执行检查，`main` 检查全部通过后发布同一次构建的 Pages 产物；公网回归失败也会使工作流失败。
+
+| 测试维度 | 输入与验收重点 | 对应测试集 |
+| --- | --- | --- |
+| 排程与图性质 | 3K / 5K 黄金排期；固定种子 150 组 DAG 检查依赖、工期界与并发占用；Hypothesis 最多生成 100 个小图，以穷举反链独立核对图宽度。 | [domain](backend/tests/test_domain.py)、[properties](backend/tests/test_properties.py) |
+| 规则与金额边界 | 整数分阈值、拆分区间右端排除、十分钟闭区间、重叠窗口全参与、输入逆序结果一致；预演与执行报告及金额拆解核对。 | [rules](backend/tests/test_rules.py)、[api](backend/tests/test_api.py) |
+| 执行与故障传播 | 六个节点分别注入失败；T4 参数化检查四类故障和 30% 触发进度；逐事件核对槽位占用与连续序号。 | [domain](backend/tests/test_domain.py)、[api](backend/tests/test_api.py)、[properties](backend/tests/test_properties.py) |
+| 事务、历史与恢复 | 注入 T4 提交失败，核对失败状态、独立分支成功和命中为空；重建数据后历史保持一致；关闭、重启及遗留运行收束。 | [api](backend/tests/test_api.py)、[properties](backend/tests/test_properties.py) |
+| 消息与前端状态 | 单元层注入旧事件、连接错误、取消请求、乱序 Worker 回复、Worker 崩溃及保存错误，检查降级、清理与批次隔离。 | [stream](frontend/src/stream.test.ts)、[browser](frontend/src/runtime/browser.test.ts)、[lib](frontend/src/lib.test.ts) |
+| 运行环境适配 | 浏览器协议调用真实排程、扫描和仓储；在线程不可用的条件下检查异步扫描，另用 120 ms 计算延时核对加速执行的真实工作预算。 | [browser](backend/tests/test_browser.py)、[executor](backend/tests/test_executor.py) |
+| 真实浏览器与公网 | Chromium 完成执行、13 笔命中、浏览器重启恢复、跨标签页、5K 评估、T2 故障与 390 px 布局；检查资源响应、页面异常和外部请求。 | [浏览器回归](scripts/smoke_browser.mjs) |
+| 跨平台与交付 | Windows / Linux 后端矩阵；ZIP 逐文件及 CRC 核对；解包后新建虚拟环境和数据库，检查首页、排期、完整批次及命中分页。 | [CI 工作流](.github/workflows/ci.yml)、[打包](scripts/package.py)、[干净启动](scripts/verify_clean.py) |
+
+持续维护以可复现证据为基础：固定数据种子与黄金数值，保留属性测试的失败输入；故障先定位到批次、事件序号和提交，再固化为回归用例。每次运行归档源码 ZIP、干净启动结果和浏览器截图，发布异常可重跑先前验证通过的工作流。Python、Wasm 或依赖升级沿用整套验收，跨平台矩阵分别给出结果。
+
+后续容量与长时运行验收将请求并发、订阅连接数、流水量和持续时长作为独立输入，记录吞吐、P95 延迟、事件循环延迟、事务等待、内存及 WAL 增长；结合重启恢复和金额一致性判断容量。详细执行与排查约定见 [测试维护](docs/development.md#测试维护与扩容验收)。
 
 架构取舍见 [DESIGN.md](DESIGN.md)；算法、接口与视觉说明见 [调度与扫描算法](docs/algorithm.md)、[接口契约](docs/contract.md)、[UI/UX 设计](docs/uiux-design.md)。功能版本见 [CHANGELOG.md](CHANGELOG.md)。
