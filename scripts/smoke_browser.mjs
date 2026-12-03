@@ -49,11 +49,13 @@ const result = { url: base, checks: [] };
 try {
   await page.goto(base);
   await page.getByRole("button", { name: /^启动执行/ }).waitFor({ timeout: 60000 });
+  await page.getByText("¥838,831.00", { exact: true }).first().waitFor();
   assert.match(await page.locator("body").innerText(), /¥838,831\.00/);
   result.checks.push("default plan and real 13-hit scan preview");
   await page.getByRole("button", { name: /^启动执行/ }).click();
   await page.getByRole("button", { name: /^再次执行/ }).waitFor({ timeout: 30000 });
   assert.match(await page.getByRole("status").first().innerText(), /批次全部完成/);
+  await page.getByText("¥838,831.00", { exact: true }).first().waitFor();
   assert.match(await page.locator("body").innerText(), /¥838,831\.00/);
   result.checks.push("complete execution through shared Python engine");
   await context.close();
