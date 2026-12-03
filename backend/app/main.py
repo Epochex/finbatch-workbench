@@ -16,6 +16,7 @@ from . import __version__
 from .api.schemas import DatasetRequest, EvaluateRequest, TaskConfig
 from .data.repository import Repository
 from .domain.dag import GraphError
+from .domain.exports import risk_export, validate_export_filters
 from .domain.models import default_tasks
 from .domain.planner import evaluate
 from .domain.risk_rules import page_hits, summarize
@@ -146,6 +147,17 @@ def create_app(db_path: str | None = None, time_scale: float | None = None) -> F
     ):
         require_run(id)
         return page_hits(repo().all_hits(id), rule, level, page, page_size)
+
+    @app.get("/api/runs/{id}/risk-export")
+    async def export_risk(id: str, rule: str | None = None, level: str | None = None):
+        try:
+            validate_export_filters(rule, level)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        state = require_run(id)
+        if not any(task["id"] == "T4" and task["status"] == "SUCCESS" for task in state["tasks"]):
+            raise HTTPException(409, "T4 尚未成功完成，暂不可导出")
+        return await asyncio.to_thread(lambda: risk_export(id, repo().all_hits(id), rule, level))
 
     preview_cache: dict[tuple[int, int], list[dict]] = {}
 

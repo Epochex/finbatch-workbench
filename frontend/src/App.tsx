@@ -1187,6 +1187,11 @@ function Results({ w, visible }: { w: Workbench; visible: boolean }) {
               <span className="count">
                 <b>{number(hits?.total ?? 0)}</b> 条
               </span>
+              {ok && w.canExport && (
+                <Button icon="down" disabled={w.exporting} onClick={w.exportCsv}>
+                  {w.exporting ? "导出中…" : "导出 CSV"}
+                </Button>
+              )}
             </div>
             <div className="table-scroll">
               <table>

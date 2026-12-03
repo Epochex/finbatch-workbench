@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .data.repository import Repository
 from .domain.dag import GraphError
+from .domain.exports import risk_export, validate_export_filters
 from .domain.faults import Fault
 from .domain.models import TaskSpec, default_tasks
 from .domain.planner import evaluate
@@ -129,6 +130,17 @@ class BrowserRuntime:
                     **summarize(self.preview_hits(), repo.summary()["size"]),
                 }
             parts = route.strip("/").split("/")
+            if len(parts) == 3 and parts[0] == "runs" and parts[2] == "risk-export":
+                filters = parse_qs(url.query, keep_blank_values=True)
+                rule = filters.get("rule", [None])[-1]
+                level = filters.get("level", [None])[-1]
+                validate_export_filters(rule, level)
+                state = repo.get_run(parts[1])
+                if state is None:
+                    raise BrowserError("运行不存在", 404)
+                if not any(task["id"] == "T4" and task["status"] == "SUCCESS" for task in state["tasks"]):
+                    raise BrowserError("T4 尚未成功完成，暂不可导出", 409)
+                return risk_export(parts[1], repo.all_hits(parts[1]), rule, level)
             if parts[:2] == ["dataset", "scan-preview"] and parts[-1] == "hits":
                 hits = self.preview_hits()
             elif len(parts) >= 2 and parts[0] == "runs":

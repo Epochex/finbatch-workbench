@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "./api";
+import { exportRiskCsv } from "./download";
 import { subscribeRun } from "./stream";
 import type { Dataset, FaultType, HitPage, Plan, Report, Run, Task } from "./types";
 
@@ -32,6 +33,14 @@ export function useWorkbench() {
     [page, setPage] = useState(1);
   const [historical, setHistorical] = useState(false),
     [elapsed, setElapsed] = useState(0);
+  const [exporting, setExporting] = useState(false);
+  const exportLock = useRef(false),
+    exportView = useRef(""),
+    mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const refreshSequence = useRef(0),
     selection = useRef(0);
   const key = JSON.stringify({
@@ -181,6 +190,27 @@ export function useWorkbench() {
   }, [run, running]);
   const resultId = historical || !dirty ? runId : "";
   const t4 = run?.tasks.find((t) => t.id === "T4")?.status;
+  const canExport = !!resultId && t4 === "SUCCESS";
+  exportView.current = JSON.stringify([resultId, rule, level, t4]);
+
+  async function exportCsv() {
+    if (!canExport || exportLock.current) return;
+    const capturedView = exportView.current,
+      capturedSelection = selection.current;
+    const isCurrent = () => mounted.current && capturedView === exportView.current
+      && capturedSelection === selection.current;
+    exportLock.current = true;
+    setExporting(true);
+    setError("");
+    try {
+      if (await exportRiskCsv(resultId, rule, level, isCurrent)) notify("CSV 已导出 · 包含当前筛选的全部命中记录");
+    } catch (e) {
+      if (isCurrent()) fail(e);
+    } finally {
+      exportLock.current = false;
+      if (mounted.current) setExporting(false);
+    }
+  }
   useEffect(() => {
     if (!resultId) {
       setReport(null);
@@ -385,6 +415,9 @@ export function useWorkbench() {
     connection,
     report,
     hits,
+    canExport,
+    exporting,
+    exportCsv,
     rule,
     setRule,
     level,
