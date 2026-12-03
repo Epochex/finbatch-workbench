@@ -1,0 +1,154 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event, Lock
+
+import pytest
+from fastapi.testclient import TestClient
+
+import app.main as main
+from app.domain.risk_rules import scan as python_scan
+
+
+def test_reset_during_scan_keeps_captured_report_and_new_cache(tmp_path, monkeypatch):
+    entered, release = Event(), Event()
+    sizes = []
+
+    def held_scan(rows):
+        sizes.append(len(rows))
+        if len(rows) == 1000:
+            entered.set()
+            assert release.wait(10), "test did not release old scan"
+        return python_scan(rows)
+
+    monkeypatch.setattr(main, "scan", held_scan)
+    with TestClient(main.create_app(str(tmp_path / "preview.db"))) as client:
+        client.post("/api/dataset/reset", json={"size": 1000, "seed": 7})
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            old = pool.submit(client.get, "/api/dataset/scan-preview")
+            try:
+                assert entered.wait(10)
+                assert client.get("/api/health").json()["status"] == "ok"
+                reset = client.post("/api/dataset/reset", json={"size": 2000, "seed": 8})
+                assert reset.status_code == 200
+                assert client.get("/api/dataset/scan-preview").json()["scanned"] == 2000
+            finally:
+                release.set()
+            assert old.result(timeout=10).json()["scanned"] == 1000
+        assert client.get("/api/dataset/scan-preview").json()["scanned"] == 2000
+        assert sizes == [1000, 2000]
+
+
+def test_concurrent_preview_requests_share_one_scan(tmp_path, monkeypatch):
+    entered, release = Event(), Event()
+    calls = 0
+    lock = Lock()
+
+    def held_scan(rows):
+        nonlocal calls
+        with lock:
+            calls += 1
+        entered.set()
+        assert release.wait(10), "test did not release scan"
+        return python_scan(rows)
+
+    monkeypatch.setattr(main, "scan", held_scan)
+    with TestClient(main.create_app(str(tmp_path / "preview.db"))) as client:
+        # The second snapshot read happens only after its request reached the worker.
+        repository = client.app.state.repo
+        capture = repository.dataset_snapshot
+        captured = Event()
+
+        def observed_capture(*args):
+            value = capture(*args)
+            captured.set()
+            return value
+
+        monkeypatch.setattr(repository, "dataset_snapshot", observed_capture)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(client.get, "/api/dataset/scan-preview")
+            try:
+                assert entered.wait(10)
+                captured.clear()
+                second = pool.submit(client.get, "/api/dataset/scan-preview/hits")
+                assert captured.wait(10)
+                # An event-loop round trip lets the second snapshot return and join the flight.
+                assert client.get("/api/health").status_code == 200
+            finally:
+                release.set()
+            report = first.result(timeout=10).json()
+            hits = second.result(timeout=10).json()
+        assert report["hit_transactions"] == hits["total"]
+        assert calls == 1
+
+
+def test_preview_failure_does_not_poison_retry(tmp_path, monkeypatch):
+    calls = 0
+
+    def transient_scan(rows):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("transient scan failure")
+        return python_scan(rows)
+
+    monkeypatch.setattr(main, "scan", transient_scan)
+    with TestClient(main.create_app(str(tmp_path / "preview.db"))) as client:
+        with pytest.raises(RuntimeError, match="transient scan failure"):
+            client.get("/api/dataset/scan-preview")
+        assert client.get("/api/dataset/scan-preview").json()["scanned"] == 3000
+        assert client.get("/api/dataset/scan-preview/hits").status_code == 200
+        assert calls == 2
+
+
+def test_reset_waiting_for_snapshot_does_not_block_health(tmp_path, monkeypatch):
+    entered, release, resetting = Event(), Event(), Event()
+    with TestClient(main.create_app(str(tmp_path / "preview.db"))) as client:
+        repository = client.app.state.repo
+        capture, reset = repository.dataset_snapshot, repository.reset
+
+        def held_capture(*args):
+            with repository.lock:
+                entered.set()
+                assert release.wait(10), "test did not release repository lock"
+                return capture(*args)
+
+        def observed_reset(size, seed):
+            resetting.set()
+            return reset(size, seed)
+
+        monkeypatch.setattr(repository, "dataset_snapshot", held_capture)
+        monkeypatch.setattr(repository, "reset", observed_reset)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            preview = pool.submit(client.get, "/api/dataset/scan-preview")
+            try:
+                assert entered.wait(10)
+                resetting_request = pool.submit(
+                    client.post, "/api/dataset/reset", json={"size": 1000, "seed": 7}
+                )
+                assert resetting.wait(10)
+                health = pool.submit(client.get, "/api/health")
+                assert health.result(timeout=2).status_code == 200
+            finally:
+                release.set()
+            assert preview.result(timeout=10).status_code == 200
+            assert resetting_request.result(timeout=10).status_code == 200
+
+
+def test_cached_preview_pages_do_not_reread_dataset(tmp_path, monkeypatch):
+    with TestClient(main.create_app(str(tmp_path / "preview.db"))) as client:
+        repository = client.app.state.repo
+        read_rows = repository.rows
+        reads = 0
+
+        def counted_rows():
+            nonlocal reads
+            reads += 1
+            return read_rows()
+
+        monkeypatch.setattr(repository, "rows", counted_rows)
+        assert client.get("/api/dataset/scan-preview").json()["scanned"] == 3000
+        assert client.get("/api/dataset/scan-preview/hits?rule=R4&page=2").status_code == 200
+        assert client.get("/api/dataset/scan-preview").json()["scanned"] == 3000
+        assert reads == 1
+        client.post("/api/dataset/reset", json={"size": 1000, "seed": 7})
+        assert client.get("/api/dataset/scan-preview").json()["scanned"] == 1000
+        assert reads == 2
