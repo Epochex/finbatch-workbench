@@ -111,7 +111,21 @@ def create_app(db_path: str | None = None, time_scale: float | None = None) -> F
     async def reset(body: DatasetRequest):
         async with manager().lock:
             check_idle()
-            return await asyncio.to_thread(repo().reset, body.size, body.seed)
+            worker = asyncio.create_task(asyncio.to_thread(repo().reset, body.size, body.seed))
+            try:
+                return await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                # A thread cannot be cancelled: retain run exclusion until its mutation finishes.
+                while not worker.done():
+                    try:
+                        await asyncio.shield(worker)
+                    except asyncio.CancelledError:
+                        continue
+                    except Exception:
+                        break
+                if not worker.cancelled():
+                    worker.exception()
+                raise
 
     @app.post("/api/schedule/evaluate")
     async def evaluate_schedule(body: EvaluateRequest):

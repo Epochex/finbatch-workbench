@@ -1,3 +1,4 @@
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Lock
 
@@ -5,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app.main as main
+from app.api.schemas import DatasetRequest, EvaluateRequest
 from app.domain.risk_rules import scan as python_scan
 
 
@@ -152,3 +154,53 @@ def test_cached_preview_pages_do_not_reread_dataset(tmp_path, monkeypatch):
         client.post("/api/dataset/reset", json={"size": 1000, "seed": 7})
         assert client.get("/api/dataset/scan-preview").json()["scanned"] == 1000
         assert reads == 2
+
+
+def test_cancelled_reset_keeps_run_exclusion_until_worker_finishes(tmp_path, monkeypatch):
+    entered, release, finished = Event(), Event(), Event()
+
+    async def scenario():
+        app = main.create_app(str(tmp_path / "preview.db"), time_scale=0.02)
+        async with app.router.lifespan_context(app):
+            endpoints = {
+                route.name: route.endpoint for route in app.routes if hasattr(route, "endpoint")
+            }
+            reset = app.state.repo.reset
+
+            def held_reset(size, seed):
+                entered.set()
+                try:
+                    assert release.wait(10), "test did not release reset worker"
+                    return reset(size, seed)
+                finally:
+                    finished.set()
+
+            monkeypatch.setattr(app.state.repo, "reset", held_reset)
+            resetting = asyncio.create_task(
+                endpoints["reset"](DatasetRequest(size=1000, seed=7))
+            )
+            starting = None
+            try:
+                assert await asyncio.to_thread(entered.wait, 10)
+                starting = asyncio.create_task(endpoints["start_run"](EvaluateRequest()))
+                # Scheduling barriers, not elapsed-time races: start must wait on the held lock.
+                await asyncio.sleep(0)
+                for _ in range(3):
+                    resetting.cancel()
+                    await asyncio.sleep(0)
+                    await asyncio.sleep(0)
+                    assert not starting.done(), "run accepted before reset worker completed"
+                    assert app.state.manager.lock.locked()
+                    assert not resetting.done()
+                assert (await endpoints["health"]())["status"] == "ok"
+            finally:
+                release.set()
+                assert await asyncio.to_thread(finished.wait, 10)
+                await asyncio.gather(resetting, return_exceptions=True)
+                if starting is not None:
+                    await asyncio.gather(starting, return_exceptions=True)
+            assert resetting.cancelled()
+            run = app.state.repo.get_run(starting.result()["run_id"])
+            assert run["dataset"]["size"] == 1000
+
+    asyncio.run(scenario())
