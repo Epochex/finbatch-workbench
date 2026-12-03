@@ -2,9 +2,12 @@ import json
 import sqlite3
 import threading
 from collections import Counter
+from collections.abc import Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from ..domain.risk_rules import summarize
@@ -15,11 +18,20 @@ def dump(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
+@dataclass(frozen=True)
+class DatasetSnapshot:
+    revision: int
+    size: int
+    seed: int
+    rows: tuple[Mapping[str, Any], ...]
+
+
 class Repository:
     def __init__(self, path: str):
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        self._dataset_revision = 0
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript("""
@@ -70,7 +82,19 @@ class Repository:
             con.execute(
                 "INSERT OR REPLACE INTO settings VALUES ('dataset',?)", (dump({"seed": seed, "size": size}),)
             )
+            self._dataset_revision += 1
         return self.summary()
+
+    def dataset_snapshot(self, known_revision: int | None = None) -> DatasetSnapshot | None:
+        """Capture metadata and rows in one critical section; scanning happens after release."""
+        with self.lock:
+            if known_revision == self._dataset_revision:
+                return None
+            meta = json.loads(
+                self.conn.execute("SELECT value FROM settings WHERE key='dataset'").fetchone()[0]
+            )
+            rows = tuple(MappingProxyType(row) for row in self.rows())
+            return DatasetSnapshot(self._dataset_revision, meta["size"], meta["seed"], rows)
 
     def summary(self) -> dict[str, Any]:
         with self.lock:

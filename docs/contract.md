@@ -69,7 +69,7 @@ CPM 在完整依赖图上计算；`critical_path` 表示依赖关键路径，`co
 
 `RiskExport`：`{run_id,filename,media_type:'text/csv;charset=utf-8',content,exported_count,amount_cents}`。导出只接受 `rule`、`level` 筛选，不做分页；CSV 含 UTF-8 BOM，使用 CRLF，列固定为 `txn_id,account_id,txn_type,amount_cents,risk_level,trade_time,rules,score,severity`，规则以 `|` 连接。金额为整数分；文本按 CSV 转义，公式前缀文本保留原字符并加单引号。零命中输出表头，重建当前数据不改变历史导出。浏览器使用相同路径去掉 `/api` 前缀，返回相同 JSON。
 
-预演对当前数据运行同一套扫描规则，结果按数据量和种子缓存。正式报告按 T4 的成功状态统计已扫描数量。
+服务端预演在仓储锁内捕获数据版本、数量和行快照，释放锁后扫描；同版本并发请求共用一次扫描，只缓存最新完成版本。请求返回其捕获版本的结果，数据重建后的新请求使用新版本，缓存命中不重读全部流水。浏览器请求按 Worker 队列串行处理，预演按数据量和种子缓存。正式报告按 T4 的成功状态统计已扫描数量。
 
 错误统一为 `application/problem+json`：`{type,title,status,detail,cycle?}`，参数或依赖错误 422、运行冲突 409、资源不存在 404。
 

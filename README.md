@@ -173,6 +173,7 @@ python start.py                       # 启动后预演和正式扫描自动使�
 | 原生实现一致性 | 3K / 5K / 50K 逐条对照，100 组随机账户数据，金额边界、重复 ID、内嵌空字符、时区与日历、并发调用和路径选择；CI 归档原生库及扫描入口基准。 | [native](backend/tests/test_native.py)、[benchmark](scripts/benchmark_scanner.py) |
 | 执行与故障传播 | 六个节点分别注入失败；T4 参数化检查四类故障和 30% 触发进度；逐事件核对槽位占用与连续序号。 | [domain](backend/tests/test_domain.py)、[api](backend/tests/test_api.py)、[properties](backend/tests/test_properties.py) |
 | 事务、历史与恢复 | 注入 T4 提交失败，核对失败状态、独立分支成功和命中为空；重建数据后历史保持一致；关闭、重启及遗留运行收束。 | [api](backend/tests/test_api.py)、[properties](backend/tests/test_properties.py) |
+| 并发预演与快照 | 用事件屏障交错扫描和数据重建，核对数量口径、旧结果不覆盖新缓存、同版本共用扫描、失败重试、缓存命中不重读流水；重复取消仍保持运行互斥，关闭服务前等待后台工作结束。 | [preview](backend/tests/test_preview.py) |
 | 消息与前端状态 | 单元层注入旧事件、连接错误、取消请求、乱序 Worker 回复、Worker 崩溃及保存错误，检查降级、清理与批次隔离。 | [stream](frontend/src/stream.test.ts)、[browser](frontend/src/runtime/browser.test.ts)、[lib](frontend/src/lib.test.ts) |
 | 运行环境适配 | 浏览器协议调用真实排程、扫描和仓储；在线程不可用的条件下检查异步扫描，另用 120 ms 计算延时核对加速执行的真实工作预算。 | [browser](backend/tests/test_browser.py)、[executor](backend/tests/test_executor.py) |
 | 真实浏览器与公网 | Chromium 完成执行、13 笔命中、浏览器重启恢复、跨标签页、5K 评估、T2 故障与 390 px 布局；检查资源响应、页面异常和外部请求。 | [浏览器回归](scripts/smoke_browser.mjs) |
