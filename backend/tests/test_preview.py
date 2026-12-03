@@ -204,3 +204,50 @@ def test_cancelled_reset_keeps_run_exclusion_until_worker_finishes(tmp_path, mon
             assert run["dataset"]["size"] == 1000
 
     asyncio.run(scenario())
+
+
+def test_shutdown_drains_cancelled_reset_before_closing_repository(tmp_path, monkeypatch):
+    entered, release, finished = Event(), Event(), Event()
+    outcomes = []
+
+    async def scenario():
+        app = main.create_app(str(tmp_path / "preview.db"))
+        lifespan = app.router.lifespan_context(app)
+        await lifespan.__aenter__()
+        reset = app.state.repo.reset
+
+        def held_reset(size, seed):
+            entered.set()
+            try:
+                assert release.wait(10), "test did not release reset worker"
+                result = reset(size, seed)
+                outcomes.append(result["size"])
+                return result
+            finally:
+                finished.set()
+
+        monkeypatch.setattr(app.state.repo, "reset", held_reset)
+        endpoint = next(route.endpoint for route in app.routes if route.name == "reset")
+        resetting = asyncio.create_task(endpoint(DatasetRequest(size=1000, seed=7)))
+        shutdown = None
+        try:
+            assert await asyncio.to_thread(entered.wait, 10)
+            resetting.cancel()
+            await asyncio.sleep(0)
+            # Match server shutdown: start lifespan exit without waiting for cancelled requests.
+            shutdown = asyncio.create_task(lifespan.__aexit__(None, None, None))
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            assert not shutdown.done(), "repository closed while reset worker was still running"
+        finally:
+            release.set()
+            assert await asyncio.to_thread(finished.wait, 10)
+            await asyncio.gather(resetting, return_exceptions=True)
+            if shutdown is None:
+                await lifespan.__aexit__(None, None, None)
+            else:
+                await shutdown
+        assert outcomes == [1000]
+        assert resetting.cancelled()
+
+    asyncio.run(scenario())

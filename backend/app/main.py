@@ -37,10 +37,14 @@ def create_app(db_path: str | None = None, time_scale: float | None = None) -> F
         app.state.repo = repo
         app.state.manager = RunManager(repo, scale)
         app.state.preview = PreviewCache(repo, scan)
-        yield
-        await app.state.manager.close()
-        await app.state.preview.close()
-        repo.close()
+        try:
+            yield
+        finally:
+            # Cancelled requests may still be draining a reset thread during server shutdown.
+            async with app.state.manager.lock:
+                await app.state.manager.close()
+                await app.state.preview.close()
+                repo.close()
 
     app = FastAPI(title="FinBatch Workbench", version=__version__, lifespan=lifespan)
 
