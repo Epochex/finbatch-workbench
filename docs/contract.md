@@ -51,6 +51,7 @@ CPM 在完整依赖图上计算；`critical_path` 表示依赖关键路径，`co
 | `GET /api/runs/{id}` | `RunSnapshot` |
 | `GET /api/runs/{id}/risk-report` | `{run_id,...RiskSummary}` |
 | `GET /api/runs/{id}/risk-hits` | 分页命中明细 |
+| `GET /api/runs/{id}/risk-export` | 按 `rule`、`level` 导出该批次全部匹配命中，返回 `RiskExport`；T4 未成功时 409 |
 | `GET /api/dataset/scan-preview` | `{run_id:null,preview:true,...RiskSummary}` |
 | `GET /api/dataset/scan-preview/hits` | 分页预演命中明细 |
 
@@ -65,6 +66,8 @@ CPM 在完整依赖图上计算；`critical_path` 表示依赖关键路径，`co
 `RiskSummary`：`{scanned,hit_count,hit_transactions,risk_amount_cents,affected_accounts,by_rule,by_severity,amount_by_severity,by_type,top_accounts,accounts_by_amount,largest,rules}`。规则项为 `{rule,name,severity,score,count}`；金额最大的 3 笔位于 `largest`，命中笔数最多与命中金额最高的各 5 个账户分别位于 `top_accounts` 与 `accounts_by_amount`。同一笔交易可命中多条规则。
 
 分页参数为 `rule=R1..R4`、`level=HIGH|MEDIUM`、`page>=1`、`page_size=1..100`；默认第一页、每页 8 条。输出 `{items,total,page,page_size}`，命中项包含完整交易字段与 `rules/score/severity`。
+
+`RiskExport`：`{run_id,filename,media_type:'text/csv;charset=utf-8',content,exported_count,amount_cents}`。导出只接受 `rule`、`level` 筛选，不做分页；CSV 含 UTF-8 BOM，使用 CRLF，列固定为 `txn_id,account_id,txn_type,amount_cents,risk_level,trade_time,rules,score,severity`，规则以 `|` 连接。金额为整数分；文本按 CSV 转义，公式前缀文本保留原字符并加单引号。零命中输出表头，重建当前数据不改变历史导出。浏览器使用相同路径去掉 `/api` 前缀，返回相同 JSON。
 
 预演对当前数据运行同一套扫描规则，结果按数据量和种子缓存。正式报告按 T4 的成功状态统计已扫描数量。
 

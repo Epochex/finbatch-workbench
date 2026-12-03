@@ -46,6 +46,22 @@ function observe(current) {
 }
 observe(page);
 const result = { url: base, checks: [] };
+async function exportedCsv(name) {
+  const downloaded = page.waitForEvent("download");
+  await page.getByRole("button", { name: "导出 CSV", exact: true }).click();
+  const file = await downloaded;
+  assert.match(file.suggestedFilename(), /^finbatch-[\w-]+\.csv$/);
+  const destination = path.join(output, `risk-export-${name}.csv`);
+  await file.saveAs(destination);
+  const text = await readFile(destination, "utf8");
+  assert(text.startsWith("\uFEFF"));
+  const lines = text.slice(1).trimEnd().split("\r\n");
+  assert.equal(lines.shift(), "txn_id,account_id,txn_type,amount_cents,risk_level,trade_time,rules,score,severity");
+  // Fixed seed 42 has plain identifiers, so each generated row has nine comma-separated fields.
+  const rows = lines.filter(Boolean).map((line) => line.split(","));
+  assert(rows.every((row) => row.length === 9));
+  return { text, rows };
+}
 try {
   await page.goto(base);
   await page.getByRole("button", { name: /^启动执行/ }).waitFor({ timeout: 60000 });
@@ -58,6 +74,17 @@ try {
   await page.getByText("¥838,831.00", { exact: true }).first().waitFor();
   assert.match(await page.locator("body").innerText(), /¥838,831\.00/);
   result.checks.push("complete execution through shared Python engine");
+  const originalExport = await exportedCsv("complete");
+  assert.equal(originalExport.rows.length, 13);
+  assert.equal(originalExport.rows.reduce((sum, row) => sum + BigInt(row[3]), 0n), 83883100n);
+  result.checks.push("CSV download includes all 13 hits across pages and exact integer-cent total");
+  const rule = page.getByRole("group", { name: "按规则筛选" }).getByRole("button").filter({ hasText: "R1" });
+  await rule.click();
+  const filteredExport = await exportedCsv("filtered");
+  assert(filteredExport.rows.length > 0 && filteredExport.rows.length < 13);
+  assert(filteredExport.rows.every((row) => row[6].split("|").includes("R1")));
+  await rule.click();
+  result.checks.push("CSV export follows the selected rule filter");
   await context.close();
   context = await chromium.launchPersistentContext(profile, options);
   page = await context.newPage();
@@ -67,7 +94,11 @@ try {
   await page.getByRole("button", { name: /运行档案/ }).click();
   await page.getByRole("dialog").getByText("全部完成", { exact: true }).waitFor();
   result.checks.push("SQLite history restored from IndexedDB after browser restart");
-  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").getByRole("button").filter({ hasText: "全部完成" }).click();
+  const restoredExport = await exportedCsv("restored");
+  assert.equal(restoredExport.text, originalExport.text);
+  result.checks.push("historical CSV remains identical after browser restart");
+  await page.getByRole("button", { name: "返回当前配置", exact: true }).click();
   await page.getByRole("button", { name: "5K", exact: true }).click();
   await page.getByRole("button", { name: /^调度评估/ }).click();
   await page.getByRole("button", { name: /^启动执行/ }).waitFor();

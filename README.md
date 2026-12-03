@@ -32,7 +32,7 @@ python start.py                                                                 
 ## 全流程测试
 
 1. 默认配置：查看串行 **5,820 ms**、双 worker **3,900 ms**，关键路径 **T1 → T3 → T5 → T6**。底部「风控扫描结果」已给出 Dry-Run 预演：对当前流水运行 T4 同一套规则，预计命中 13 笔，附交易类型与账户集中度分析。
-2. 点击「启动执行」：观察节点、实际时间轴与 T4 分批进度；完成后查看 13 笔命中交易、四条规则和分页明细。
+2. 点击「启动执行」：观察节点、实际时间轴与 T4 分批进度；完成后查看 13 笔命中交易、四条规则和分页明细。点击「导出 CSV」保存当前规则与风险等级筛选下的全部命中记录，包含分页外数据，金额列使用整数分；运行档案中的历史结果也可导出。
 3. 把「最大并发」改为 **1** 并评估：工期变为 **5,820 ms**，时间轴显示资源等待。输入框支持 1–32，常用滑条范围为 1–6。检查后恢复 **2** 并评估。
 4. 数据量点选 **5K** 或输入 5000，保持并发 **2**，重新评估：T4 由 720 ms 变为 1,200 ms，关键路径切换为 **T1 → T3 → T4 → T6**，工期 **4,100 ms**。输入框支持到 50,000；检查后恢复 **3K** 并评估。
 5. 点击「故障注入 · 配置」，选择 **T2 / 程序异常 / 40%**。确认后评估并执行：T4、T6 跳过，T3、T5 正常完成。面板同时支持执行超时、数据校验失败和内存溢出；超时会占用槽位至「预估 ×3 + 1.5 s」。检查后清除故障并重新评估。
@@ -117,7 +117,7 @@ flowchart TB
   ENGINE["engine/executor.py + engine/faults.py<br/>并发槽位、状态推进、故障传播"]
   SCAN["engine/scanner.py<br/>扫描适配与结果组装"]
   CPP["backend/native/scanner.cpp<br/>C++17 规则扫描内核"]
-  DOMAIN["domain/ · 纯业务语义<br/>dag.py + planner.py · 图与排程<br/>risk_rules.py · 风控规则<br/>faults.py + models.py · 故障与状态"]
+  DOMAIN["domain/ · 纯业务语义<br/>dag.py + planner.py · 图与排程<br/>risk_rules.py + exports.py · 风控与复核导出<br/>faults.py + models.py · 故障与状态"]
   PORT["engine/ports.py · RunRepository<br/>执行器依赖的仓储协议"]
   REPO["data/repository.py + data/seed.py<br/>SQLite 事务、事件、历史与数据生成"]
   DB[("SQLite")]
@@ -169,6 +169,7 @@ python start.py                       # 启动后预演和正式扫描自动使�
 | --- | --- | --- |
 | 排程与图性质 | 3K / 5K 黄金排期；固定种子 150 组 DAG 检查依赖、工期界与并发占用；Hypothesis 最多生成 100 个小图，以穷举反链独立核对图宽度。 | [domain](backend/tests/test_domain.py)、[properties](backend/tests/test_properties.py) |
 | 规则与金额边界 | 整数分阈值、拆分区间右端排除、十分钟闭区间、重叠窗口全参与、输入逆序结果一致；预演与执行报告及金额拆解核对。 | [rules](backend/tests/test_rules.py)、[api](backend/tests/test_api.py) |
+| 复核导出 | 超过 100 条的完整筛选、整数分、CSV 引号与换行、公式前缀处理、空结果、T4 状态、两种入口一致性与历史稳定；浏览器验证跨页下载、规则筛选和重启后文件一致。 | [exports](backend/tests/test_exports.py)、[download](frontend/src/download.test.ts)、[浏览器回归](scripts/smoke_browser.mjs) |
 | 原生实现一致性 | 3K / 5K / 50K 逐条对照，100 组随机账户数据，金额边界、重复 ID、内嵌空字符、时区与日历、并发调用和路径选择；CI 归档原生库及扫描入口基准。 | [native](backend/tests/test_native.py)、[benchmark](scripts/benchmark_scanner.py) |
 | 执行与故障传播 | 六个节点分别注入失败；T4 参数化检查四类故障和 30% 触发进度；逐事件核对槽位占用与连续序号。 | [domain](backend/tests/test_domain.py)、[api](backend/tests/test_api.py)、[properties](backend/tests/test_properties.py) |
 | 事务、历史与恢复 | 注入 T4 提交失败，核对失败状态、独立分支成功和命中为空；重建数据后历史保持一致；关闭、重启及遗留运行收束。 | [api](backend/tests/test_api.py)、[properties](backend/tests/test_properties.py) |
