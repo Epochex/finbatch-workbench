@@ -4,6 +4,7 @@
 
 - `app/domain`：纯 Python；负责 DAG、CPM、确定性排期、故障定义与风控规则。
 - `app/engine`：负责异步执行、worker 分配与状态迁移；通过 `RunRepository` 端口保存结果。
+- `app/engine/scanner.py`：预演与执行共用的扫描适配器，选择 Python 或 C++17；`backend/native/scanner.cpp` 通过进程内 C ABI 返回交易索引与 R1–R4 位图，结果字段及排序与 Python 参考保持一致。
 - `app/data`：负责 SQLite、造数、运行快照、事件与命中记录。
 - `app/api` 与 `app/main.py`：校验 HTTP 请求、转换领域对象、提供 JSON 与 SSE 协议。
 - 浏览器运行方式复用上述领域、执行器与仓储代码，通过 Web Worker 消息接入前端；持久化和传输由运行环境适配。

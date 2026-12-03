@@ -6,7 +6,7 @@
 
 运行项目使用 Python 3.11+；修改前端还需要 Node.js 24。先在项目根目录运行一次 `python start.py`，待服务启动后按 `Ctrl+C`，后端虚拟环境和数据已准备好。
 
-后端检查命令如下，从项目根目录执行：
+完整后端测试还需要支持 C++17 的 g++ 或 clang++（可通过 `CXX` 指定），用于构建临时原生库并与 Python 逐项对照。后端检查命令如下，从项目根目录执行：
 
 ```powershell
 backend/.venv/Scripts/python -m pip install -r backend/requirements-dev.txt  # 安装测试与检查工具
@@ -37,6 +37,8 @@ npm run dev             # 启动开发界面，保留此终端
 | `HOST` / `PORT` | 服务监听地址与端口，默认 `127.0.0.1:8000`。 |
 | `DB_PATH` | SQLite 文件，默认 `backend/data/finbatch.db`。 |
 | `TIME_SCALE` | 正有限数，缩放测试中的模拟耗时；界面和接口仍按逻辑毫秒表达。 |
+| `FINBATCH_SCANNER` | `auto`（默认，有本机原生库时使用 C++）、`python` 或 `native`（要求原生库已构建）。构建与基准命令见 README。 |
+| `FINBATCH_NATIVE_LIBRARY` / `CXX` | 指定原生库文件或构建所用的 g++ / clang++ 编译器。 |
 | `API_TARGET` | Vite 开发代理的后端地址。 |
 | `VITE_BASE_PATH` | 静态站点资源前缀，Pages 构建默认 `/finbatch-workbench/`。 |
 | `SMOKE_BASE_URL` | 浏览器回归的已发布站点地址；未设置时脚本自行启动静态服务。 |
@@ -77,7 +79,7 @@ docker run --rm -p 8000:8000 -v finbatch-data:/app/backend/data finbatch-workben
 
 仓库 Pages 的构建来源设为 **GitHub Actions**。[CI & Pages](https://github.com/Epochex/finbatch-workbench/actions/workflows/ci.yml) 接收 `main` 推送、PR 和手动触发；同一分支的新运行取消旧运行。发布依赖以下验收：
 
-1. 在 Windows、Linux 上运行后端测试、Ruff 和领域层严格类型检查。
+1. 在 Windows、Linux 分别构建 C++ 库，强制 Python / C++ 两条扫描路径运行后端测试，并执行 Ruff 和领域层严格类型检查；归档各平台原生库与 Ubuntu 扫描基准。
 2. 运行前端测试、类型检查、本地服务构建与 Pages 构建。
 3. 运行浏览器回归，并从 ZIP 创建新环境验证完整批次。
 4. `main` 检查通过后部署同一次构建上传的 Pages 产物，再对公网地址运行同一套浏览器回归；该步骤失败会将整次工作流标记为失败。PR 完成前置检查。

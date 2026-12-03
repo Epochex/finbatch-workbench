@@ -62,7 +62,7 @@ flowchart TB
   subgraph LOCAL["本地服务：Python 进程"]
     direction TB
     HTTP["FastAPI 入口<br/>app/main.py"]
-    LC["Python 核心<br/>DAG · CPM · 排程 · 规则<br/>asyncio 执行器"]
+    LC["Python 业务核心<br/>DAG · 排程 · asyncio 执行器<br/>Python / C++ 规则扫描"]
     LR["SQLite 仓储<br/>配置快照 · 事件 · 命中"]
     LD[("SQLite 文件")]
     HTTP -->|"评估 / 查询 / 启动运行"| LC
@@ -115,6 +115,8 @@ flowchart TB
 
   ENTRY["backend/app 入口<br/>main.py + api/schemas.py · HTTP<br/>browser.py · 浏览器协议"]
   ENGINE["engine/executor.py + engine/faults.py<br/>并发槽位、状态推进、故障传播"]
+  SCAN["engine/scanner.py<br/>扫描适配与结果组装"]
+  CPP["backend/native/scanner.cpp<br/>C++17 规则扫描内核"]
   DOMAIN["domain/ · 纯业务语义<br/>dag.py + planner.py · 图与排程<br/>risk_rules.py · 风控规则<br/>faults.py + models.py · 故障与状态"]
   PORT["engine/ports.py · RunRepository<br/>执行器依赖的仓储协议"]
   REPO["data/repository.py + data/seed.py<br/>SQLite 事务、事件、历史与数据生成"]
@@ -125,6 +127,10 @@ flowchart TB
   ENTRY --> ENGINE
   ENTRY --> REPO
   ENGINE --> DOMAIN
+  ENTRY --> SCAN
+  ENGINE --> SCAN
+  SCAN -->|"Python 参考路径"| DOMAIN
+  SCAN -->|"进程内 C ABI"| CPP
   ENGINE --> PORT
   REPO -.->|"实现"| PORT
   REPO -->|"汇总规则结果"| DOMAIN
@@ -143,14 +149,27 @@ flowchart TB
 
 开发环境、测试命令、配置项、Docker 和 Pages 发布步骤统一见 [开发、验证与部署](docs/development.md)。
 
+### C++ 扫描加速
+
+T4 的四条规则提供 C++17 实现，预演和执行共用扫描适配器；Python 继续负责 DAG、状态、事务及结果解释。一次批量 UTF-8 传参，C++ 完成解析、账户分组、排序、滑窗和去重，返回原交易索引与规则位图。`auto` 模式在原生库存在时使用 C++，否则使用 Python；浏览器使用同一套 Python 参考规则。原生库按目标平台构建，交付包包含源码，评审的一键启动保持原流程。
+
+```sh
+python scripts/build_native.py        # 使用 g++ / clang++ 构建本机原生库，需要 C++17 编译器
+python scripts/benchmark_scanner.py   # 对照两种扫描入口，逐条核对并记录完整入口耗时
+python start.py                       # 启动后预演和正式扫描自动使用已构建的原生库
+```
+
+一次 Windows x86-64、Python 3.11.15、GCC 13.2 `-O3` 实测：固定 seed=42，预热 2 次、交错运行 7 次取中位数，**3K：4.93 → 2.70 ms（1.83×），50K：141.91 → 66.87 ms（2.12×）**。计时包含输入打包、原生调用与结果组装，逐次比较完整命中记录；数据生成与编译单独进行。收益作用于实际规则扫描，排程仍使用统一的 T4 估算公式。机器可读结果写入构建产物，复验以同机样本为准。
+
 ## CI/CD 与多维度测试
 
-[CI & Pages](https://github.com/Epochex/finbatch-workbench/actions/workflows/ci.yml) 由 `main` 推送、PR 和手动操作触发，同一分支的新运行取消旧运行。验收分三层：**源码正确性**（双平台后端、前端测试与类型检查）→ **交付可运行性**（两种构建、真实浏览器、ZIP 新环境启动）→ **公网可用性**（部署后重跑浏览器流程）。PR 执行检查，`main` 检查全部通过后发布同一次构建的 Pages 产物；公网回归失败也会使工作流失败。
+[CI & Pages](https://github.com/Epochex/finbatch-workbench/actions/workflows/ci.yml) 由 `main` 推送、PR 和手动操作触发，同一分支的新运行取消旧运行。验收分三层：**源码正确性**（Windows / Linux × Python / C++ 后端矩阵、前端测试与类型检查）→ **交付可运行性**（两种构建、真实浏览器、ZIP 新环境启动）→ **公网可用性**（部署后重跑浏览器流程）。PR 执行检查，`main` 检查全部通过后发布同一次构建的 Pages 产物；公网回归失败也会使工作流失败。
 
 | 测试维度 | 输入与验收重点 | 对应测试集 |
 | --- | --- | --- |
 | 排程与图性质 | 3K / 5K 黄金排期；固定种子 150 组 DAG 检查依赖、工期界与并发占用；Hypothesis 最多生成 100 个小图，以穷举反链独立核对图宽度。 | [domain](backend/tests/test_domain.py)、[properties](backend/tests/test_properties.py) |
 | 规则与金额边界 | 整数分阈值、拆分区间右端排除、十分钟闭区间、重叠窗口全参与、输入逆序结果一致；预演与执行报告及金额拆解核对。 | [rules](backend/tests/test_rules.py)、[api](backend/tests/test_api.py) |
+| 原生实现一致性 | 3K / 5K / 50K 逐条对照，100 组随机账户数据，金额边界、重复 ID、内嵌空字符、时区与日历、并发调用和路径选择；CI 归档原生库及扫描入口基准。 | [native](backend/tests/test_native.py)、[benchmark](scripts/benchmark_scanner.py) |
 | 执行与故障传播 | 六个节点分别注入失败；T4 参数化检查四类故障和 30% 触发进度；逐事件核对槽位占用与连续序号。 | [domain](backend/tests/test_domain.py)、[api](backend/tests/test_api.py)、[properties](backend/tests/test_properties.py) |
 | 事务、历史与恢复 | 注入 T4 提交失败，核对失败状态、独立分支成功和命中为空；重建数据后历史保持一致；关闭、重启及遗留运行收束。 | [api](backend/tests/test_api.py)、[properties](backend/tests/test_properties.py) |
 | 消息与前端状态 | 单元层注入旧事件、连接错误、取消请求、乱序 Worker 回复、Worker 崩溃及保存错误，检查降级、清理与批次隔离。 | [stream](frontend/src/stream.test.ts)、[browser](frontend/src/runtime/browser.test.ts)、[lib](frontend/src/lib.test.ts) |

@@ -18,8 +18,9 @@ from .data.repository import Repository
 from .domain.dag import GraphError
 from .domain.models import default_tasks
 from .domain.planner import evaluate
-from .domain.risk_rules import page_hits, scan, summarize
+from .domain.risk_rules import page_hits, summarize
 from .engine.executor import RunManager
+from .engine.scanner import scan
 
 
 def create_app(db_path: str | None = None, time_scale: float | None = None) -> FastAPI:

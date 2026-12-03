@@ -14,6 +14,7 @@ INCLUDE = [
     ".gitignore",
     ".github",
     "backend/app",
+    "backend/native/scanner.cpp",
     "backend/tests",
     "backend/requirements.txt",
     "backend/requirements-dev.txt",

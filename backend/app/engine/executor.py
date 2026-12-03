@@ -14,9 +14,9 @@ from uuid import uuid4
 from ..domain.dag import Dag
 from ..domain.faults import Fault, timeout_ms
 from ..domain.models import TaskSpec, transition
-from ..domain.risk_rules import scan
 from .faults import SimulatedFailure, with_injected_failure
 from .ports import RunRepository
+from .scanner import scan
 
 
 class RunManager:
