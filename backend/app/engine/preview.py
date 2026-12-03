@@ -21,12 +21,21 @@ class PreviewCache:
         self.scan = scan
         self._cached: PreviewResult | None = None
         self._pending: dict[int, asyncio.Task[PreviewResult]] = {}
+        self._captures: set[asyncio.Task[DatasetSnapshot | None]] = set()
+        self._closed = False
 
     async def get(self) -> PreviewResult:
+        if self._closed:
+            raise RuntimeError("Preview cache is closed")
         cached = self._cached
-        snapshot = await asyncio.to_thread(
-            self.repo.dataset_snapshot, cached.revision if cached is not None else None
+        capture = asyncio.create_task(
+            asyncio.to_thread(self.repo.dataset_snapshot, cached.revision if cached is not None else None)
         )
+        self._captures.add(capture)
+        capture.add_done_callback(self._capture_done)
+        snapshot = await asyncio.shield(capture)
+        if self._closed:
+            raise RuntimeError("Preview cache is closed")
         if snapshot is None:
             assert cached is not None
             return cached
@@ -40,6 +49,11 @@ class PreviewCache:
             # A disconnected caller must neither cancel shared work nor leave an unobserved error.
             task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
         return await asyncio.shield(task)
+
+    def _capture_done(self, task: asyncio.Task[DatasetSnapshot | None]):
+        self._captures.discard(task)
+        if not task.cancelled():
+            task.exception()
 
     async def _fill(self, snapshot: DatasetSnapshot) -> PreviewResult:
         try:
@@ -56,4 +70,6 @@ class PreviewCache:
         return PreviewResult(snapshot.revision, snapshot.size, hits)
 
     async def close(self):
+        self._closed = True
+        await asyncio.gather(*self._captures, return_exceptions=True)
         await asyncio.gather(*self._pending.values(), return_exceptions=True)

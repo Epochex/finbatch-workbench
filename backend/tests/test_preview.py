@@ -251,3 +251,50 @@ def test_shutdown_drains_cancelled_reset_before_closing_repository(tmp_path, mon
         assert resetting.cancelled()
 
     asyncio.run(scenario())
+
+
+def test_shutdown_drains_snapshot_capture_after_preview_caller_cancels(tmp_path, monkeypatch):
+    entered, release, finished = Event(), Event(), Event()
+    outcomes = []
+
+    async def scenario():
+        app = main.create_app(str(tmp_path / "preview.db"))
+        lifespan = app.router.lifespan_context(app)
+        await lifespan.__aenter__()
+        capture = app.state.repo.dataset_snapshot
+
+        def held_capture(*args):
+            entered.set()
+            try:
+                assert release.wait(10), "test did not release snapshot worker"
+                snapshot = capture(*args)
+                outcomes.append(snapshot.size)
+                return snapshot
+            finally:
+                finished.set()
+
+        monkeypatch.setattr(app.state.repo, "dataset_snapshot", held_capture)
+        preview = asyncio.create_task(app.state.preview.get())
+        shutdown = None
+        try:
+            assert await asyncio.to_thread(entered.wait, 10)
+            preview.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await preview
+            shutdown = asyncio.create_task(lifespan.__aexit__(None, None, None))
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            assert not shutdown.done(), "repository closed while snapshot worker was still running"
+        finally:
+            release.set()
+            assert await asyncio.to_thread(finished.wait, 10)
+            await asyncio.gather(preview, return_exceptions=True)
+            if shutdown is None:
+                await lifespan.__aexit__(None, None, None)
+            else:
+                await shutdown
+        assert outcomes == [3000]
+        with pytest.raises(RuntimeError, match="closed"):
+            await app.state.preview.get()
+
+    asyncio.run(scenario())
