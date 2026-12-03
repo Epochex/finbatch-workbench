@@ -85,6 +85,14 @@ try {
   assert(filteredExport.rows.every((row) => row[6].split("|").includes("R1")));
   await rule.click();
   result.checks.push("CSV export follows the selected rule filter");
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+  const mobileExport = await exportedCsv("mobile");
+  assert.equal(mobileExport.text, originalExport.text);
+  await page.getByRole("button", { name: "导出 CSV", exact: true }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: path.join(output, "pages-export-mobile.png") });
+  await page.setViewportSize(options.viewport);
+  result.checks.push("CSV download remains usable at 390px without document overflow");
   await context.close();
   context = await chromium.launchPersistentContext(profile, options);
   page = await context.newPage();
