@@ -35,7 +35,7 @@ def request(base, path, body=None):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--archive", type=Path)
-    parser.add_argument("--output", type=Path, default=Path("docs/clean-start.json"))
+    parser.add_argument("--output", type=Path, default=Path("output/verification/clean-start.json"))
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     start = time.perf_counter()

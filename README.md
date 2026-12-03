@@ -1,6 +1,10 @@
 # FINBATCH / 金融日终风控调度工作台
 
-基于 Python DAG 调度、异步执行和 SQLite 的金融日终风控项目。
+把日终任务的依赖排程、执行监控和交易风控复核放在同一张工作台上。
+
+**[打开公网演示 → https://epochex.github.io/finbatch-workbench/](https://epochex.github.io/finbatch-workbench/)**
+
+直接打开即可评估、执行、注入故障和查看交易结果。
 
 ![工作台](docs/screenshots/workbench.png)
 
@@ -10,26 +14,29 @@
 | 时间轴回放 | 故障注入 |
 | ![时间轴回放](docs/screenshots/replay.png) | ![故障注入](docs/screenshots/fault-dialog.png) |
 
-公开仓库：[Epochex/finbatch-workbench](https://github.com/Epochex/finbatch-workbench) · 在线演示：[GitHub Pages](https://epochex.github.io/finbatch-workbench/) · [CI/CD](https://github.com/Epochex/finbatch-workbench/actions/workflows/ci.yml)
-
 ## 本地启动
 
-安装 **Python 3.11+**，在项目根目录执行：
+先安装 **Git** 和 **Python 3.11 或以上版本**，确认终端中的 `python` 可用。完整启动命令如下，PowerShell、macOS 和 Linux 终端均可执行：
 
-```powershell
-python start.py
+```sh
+git clone https://github.com/Epochex/finbatch-workbench.git finbatch-workbench  # 下载项目
+cd finbatch-workbench                                                           # 进入项目根目录
+python --version                                                                # 确认版本为 3.11 或以上
+python start.py                                                                 # 自动安装运行依赖、初始化数据库并启动服务
 ```
 
-打开 **http://127.0.0.1:8000**。首次启动会创建虚拟环境、安装依赖、初始化 SQLite 并生成 3,000 笔演示流水。前端构建产物与字体随项目提供。
+终端出现 `Uvicorn running on http://127.0.0.1:8000` 后，保留该终端，打开 **http://127.0.0.1:8000**。页面会自动载入 3,000 笔演示流水并完成默认评估，点击右侧 **「启动执行」**，等待完成后即可查看命中交易和规则明细。
 
-## 三分钟演示
+首次启动需要联网下载 Python 依赖。脚本会创建虚拟环境和 SQLite 数据库；仓库已提供前端构建产物与字体，本地评审启动只需 Git 和 Python。再次启动执行 `python start.py` 即可，按 `Ctrl+C` 停止服务。
+
+## 全流程测试
 
 1. 默认配置：查看串行 **5,820 ms**、双 worker **3,900 ms**，关键路径 **T1 → T3 → T5 → T6**。底部「风控扫描结果」已给出 Dry-Run 预演：对当前流水运行 T4 同一套规则，预计命中 13 笔，附交易类型与账户集中度分析。
 2. 点击「启动执行」：观察节点、实际时间轴与 T4 分批进度；完成后查看 13 笔命中交易、四条规则和分页明细。
-3. 拖动「最大并发」滑条（1–6）或直接输入 **1**；输入框可自定义到 32，超过 6 时滑条收起、只保留数值，点「回到滑条」恢复，重新评估：工期变为 **5,820 ms**，时间轴显示资源等待。
-4. 数据量点选 **5K** 或输入 5000（输入框可自定义到 50,000，超过 5K 时滑条收起），重新评估：T4 由 720 ms 变为 1,200 ms，关键路径切换为 **T1 → T3 → T4 → T6**，工期 **4,100 ms**。
-5. 点击「故障注入 · 配置」：面板遮挡工作台，选择节点 **T2**、类型（程序异常 / 执行超时 / 数据校验失败 / 内存溢出）与触发进度（如 40%），底部即时预判失败时刻与熔断范围；确认后评估并执行：T4、T6 跳过，T3、T5 正常完成。选「执行超时」时故障节点会一直占用槽位直到超时上限（预估 ×3 + 1.5 s）。
-6. 点击拓扑中的 T1，进入「依赖链路」，在「编辑上游依赖」中点选 T6 后评估：完整循环路径与对应边标红。再次点选 T6 即恢复。
+3. 把「最大并发」改为 **1** 并评估：工期变为 **5,820 ms**，时间轴显示资源等待。输入框支持 1–32，常用滑条范围为 1–6。检查后恢复 **2** 并评估。
+4. 数据量点选 **5K** 或输入 5000，保持并发 **2**，重新评估：T4 由 720 ms 变为 1,200 ms，关键路径切换为 **T1 → T3 → T4 → T6**，工期 **4,100 ms**。输入框支持到 50,000；检查后恢复 **3K** 并评估。
+5. 点击「故障注入 · 配置」，选择 **T2 / 程序异常 / 40%**。确认后评估并执行：T4、T6 跳过，T3、T5 正常完成。面板同时支持执行超时、数据校验失败和内存溢出；超时会占用槽位至「预估 ×3 + 1.5 s」。检查后清除故障并重新评估。
+6. 点击拓扑中的 T1，进入「依赖链路」，在「编辑上游依赖」中点选 T6 后评估：完整循环路径与对应边标红。再次点选 T6 移除新增依赖，再评估即可恢复正常排程。
 7. 打开「运行档案」回看配置与结果快照，再点击「返回当前配置」继续操作。
 8. 点击任一节点逐层下钻：概览 → 耗时拆解（等上游 / 等槽位 / 执行 / 浮动）→ 依赖链路 → 上游节点 → … → T4 风控产出 → 某条规则的交易明细。面包屑可回到任意一层。
 9. 拖动排期时间轴上的竖线（或点击刻度尺、聚焦后用 ← → 键，Shift 加速）：拓扑节点与每行右侧同步显示该时刻的状态——等待 / 执行 xx% / 成功 / 失败 / 跳过，超时故障显示「卡住」。未执行时回放预演排期，执行后回放实际时间。
@@ -38,15 +45,6 @@ python start.py
 配置变更后，先评估再执行；参数区「…」菜单中的「保存为默认配置」将当前合法任务定义写入数据库。首次载入会自动评估默认任务。
 
 快捷键：`Ctrl+Enter` 执行右下角主操作，`H` 打开运行档案，`Backspace` 返回下钻 / 溯源的上一层，`Esc` 关闭详情。
-
-## 运行方式
-
-| 方式 | 执行与存储 |
-| --- | --- |
-| 本地 Python | FastAPI 提供接口，异步执行器推进状态，SQLite 保存流水、事件与历史，SSE 推送实时更新。 |
-| 浏览器 Python | 站点自带 Pyodide，在共享 Worker 中运行同一套 Python 调度、规则、执行器与 SQLite，IndexedDB 保存浏览器档案。 |
-
-两种方式共用 React 界面与领域逻辑。公开演示随测试通过后的构建发布，部署流程见 [docs/deployment.md](docs/deployment.md)。
 
 ## 架构规划与代码分层
 
@@ -141,33 +139,8 @@ flowchart TB
 
 架构取舍见 [DESIGN.md](DESIGN.md)，视觉与交互设计见 [UI/UX 设计](docs/uiux-design.md)，接口字段见 [接口契约](docs/contract.md)。
 
-## 开发与验证
+## 开发、验证与部署
 
-后端（先运行一次 `python start.py` 创建环境）：
+开发环境、测试命令、配置项、Docker 和 Pages 发布步骤统一见 [开发、验证与部署](docs/development.md)。[GitHub Actions](https://github.com/Epochex/finbatch-workbench/actions/workflows/ci.yml) 在 Windows、Linux 检查后端，并完成前端构建、浏览器回归与交付包启动验证；通过后发布公网演示，再检查公网完整流程。
 
-```powershell
-cd backend
-.venv\Scripts\python -m pip install -r requirements-dev.txt
-.venv\Scripts\python -m pytest -q
-.venv\Scripts\python -m ruff check app tests
-.venv\Scripts\python -m mypy --strict app/domain
-```
-
-macOS / Linux 将 `.venv\Scripts\python` 换为 `.venv/bin/python`。前端使用 **Node.js 24**：
-
-```powershell
-cd frontend
-npm ci
-npm test
-npm run typecheck
-npm run build
-npm run dev
-```
-
-开发界面为 http://127.0.0.1:5173，API 默认代理到 8000；`API_TARGET` 可指定其他后端地址。后端直接提供 `frontend/dist` 构建产物。
-
-公网构建与浏览器回归：`npm run build:pages`、`npx playwright install chromium --only-shell`、`npm run test:browser`。完整流程见 [部署说明](docs/deployment.md)。
-
-本地数据库位于 `backend/data/finbatch.db`，后端使用单进程；`DB_PATH`、`HOST`、`PORT` 可配置路径与监听地址，`TIME_SCALE` 可缩放测试执行时间，输出仍采用逻辑毫秒。
-
-版本记录见 [CHANGELOG.md](CHANGELOG.md)；算法、接口和验证材料见 [docs/algorithm.md](docs/algorithm.md)、[docs/contract.md](docs/contract.md)、[docs/verification.md](docs/verification.md)。设计复盘见 [DESIGN.md](DESIGN.md) 与 [UI/UX 设计](docs/uiux-design.md)，实际发现与修正见 [docs/ai-log.md](docs/ai-log.md)。
+架构取舍见 [DESIGN.md](DESIGN.md)；算法、接口与视觉说明见 [调度与扫描算法](docs/algorithm.md)、[接口契约](docs/contract.md)、[UI/UX 设计](docs/uiux-design.md)。功能版本见 [CHANGELOG.md](CHANGELOG.md)。
