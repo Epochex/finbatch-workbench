@@ -14,7 +14,7 @@
 #define EXPORT extern "C" __attribute__((visibility("default")))
 #endif
 
-// ABI 1: caller owns every input/output buffer; no Python objects or retained pointers.
+// Caller owns every input/output buffer; no Python objects or retained pointers.
 EXPORT uint32_t finbatch_scanner_abi() noexcept { return 2; }
 
 struct SplitKey {
