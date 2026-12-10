@@ -6,6 +6,8 @@
 
 直接打开即可评估、执行、注入故障和查看交易结果。
 
+面试同时操作：[空间 01](https://epochex.github.io/finbatch-workbench/?workspace=1) · [空间 02](https://epochex.github.io/finbatch-workbench/?workspace=2) · [空间 03](https://epochex.github.io/finbatch-workbench/?workspace=3)。每人打开一个空间，数据、配置与运行档案独立，三路可以同时执行。顶部可打开其他空间或复制当前链接；原入口默认进入空间 01。
+
 ![工作台](docs/screenshots/workbench.png)
 
 | 节点下钻 | 数字溯源 |
@@ -28,6 +30,8 @@ python start.py                                                                 
 终端出现 `Uvicorn running on http://127.0.0.1:8000` 后，保留该终端，打开 **http://127.0.0.1:8000**。页面会自动载入 3,000 笔演示流水并完成默认评估，点击右侧 **「启动执行」**，等待完成后即可查看命中交易和规则明细。
 
 首次启动需要联网下载 Python 依赖。脚本会创建虚拟环境和 SQLite 数据库；仓库已提供前端构建产物与字体，本地评审启动只需 Git 和 Python。再次启动执行 `python start.py` 即可，按 `Ctrl+C` 停止服务。
+
+本地也提供相同三个空间：在页面地址后加 `?workspace=1`、`?workspace=2` 或 `?workspace=3`，每空间同时执行一个批次。空间用于组织独立演示，不绑定访客身份；公网数据保存在各自浏览器，本地数据按空间分别保存。
 
 ## 全流程测试
 
@@ -61,10 +65,10 @@ flowchart TB
 
   subgraph LOCAL["本地服务：Python 进程"]
     direction TB
-    HTTP["FastAPI 入口<br/>app/main.py"]
+    HTTP["FastAPI 入口与空间路由<br/>main.py + workspaces.py"]
     LC["Python 业务核心<br/>DAG · 排程 · asyncio 执行器<br/>Python / C++ 规则扫描"]
     LR["SQLite 仓储<br/>配置快照 · 事件 · 命中"]
-    LD[("SQLite 文件")]
+    LD[("每空间 SQLite 文件")]
     HTTP -->|"评估 / 查询 / 启动运行"| LC
     LC -->|"读取与原子提交"| LR
     LR --> LD
@@ -73,7 +77,7 @@ flowchart TB
 
   subgraph WEB["公网演示：浏览器 Worker"]
     direction TB
-    W["SharedWorker + Pyodide<br/>app/browser.py"]
+    W["每空间 SharedWorker + Pyodide<br/>app/browser.py"]
     BC["同源 Python 核心<br/>DAG · CPM · 排程 · 规则<br/>asyncio 执行器"]
     BR["同源 SQLite 仓储<br/>Worker 内的 SQLite 数据库"]
     IDB[("IndexedDB<br/>保存与恢复 SQLite 快照")]
@@ -94,7 +98,7 @@ flowchart TB
   class UI,LC,BC accent
 ```
 
-本地服务以 SQLite 文件持久化，SSE 读取已提交事件；浏览器模式在 Worker 中执行 Python，使用 IndexedDB 保存 SQLite 快照。支持 SharedWorker 时多个标签页复用运行时，独占 Worker 为替代路径，Web Locks 协调写入独占。GitHub Pages 承载静态资源，评估和执行发生在访问者浏览器内。
+本地服务以 SQLite 文件持久化，SSE 读取已提交事件；浏览器模式在 Worker 中执行 Python，使用 IndexedDB 保存 SQLite 快照。三个空间分别持有执行器和数据库。支持 SharedWorker 时，同空间多个标签页复用运行时；不同空间的 Worker、IndexedDB 与 Web Lock 各自命名，独占 Worker 为替代路径。GitHub Pages 承载静态资源，评估和执行发生在访问者浏览器内。
 
 ### 源码职责与依赖方向
 
@@ -113,7 +117,7 @@ flowchart TB
     STATE --> IO
   end
 
-  ENTRY["backend/app 入口<br/>main.py + api/schemas.py · HTTP<br/>browser.py · 浏览器协议"]
+  ENTRY["backend/app 入口<br/>main.py + workspaces.py · 空间与 HTTP<br/>api/schemas.py · 参数校验<br/>browser.py · 浏览器协议"]
   ENGINE["engine/executor.py + engine/faults.py<br/>并发槽位、状态推进、故障传播"]
   SCAN["engine/scanner.py<br/>扫描适配与结果组装"]
   CPP["backend/native/scanner.cpp<br/>C++17 规则扫描内核"]
@@ -167,6 +171,7 @@ python start.py                       # 启动后预演和正式扫描自动使�
 
 | 测试维度 | 输入与验收重点 | 对应测试集 |
 | --- | --- | --- |
+| 三空间独立执行 | 三批次重叠执行、同空间冲突、数据与默认配置隔离、历史与命中归属、SSE 与导出作用域、非法参数、重启恢复和关闭排空；浏览器验证故障隔离、专用 Worker 降级及手机链接复制。 | [workspaces](backend/tests/test_workspaces.py)、[API 路由](frontend/src/api-workspace.test.ts)、[空间链接](frontend/src/workspace.test.ts)、[浏览器回归](scripts/smoke_browser.mjs) |
 | 排程与图性质 | 3K / 5K 黄金排期；固定种子 150 组 DAG 检查依赖、工期界与并发占用；Hypothesis 最多生成 100 个小图，以穷举反链独立核对图宽度。 | [domain](backend/tests/test_domain.py)、[properties](backend/tests/test_properties.py) |
 | 规则与金额边界 | 整数分阈值、拆分区间右端排除、十分钟闭区间、重叠窗口全参与、输入逆序结果一致；预演与执行报告及金额拆解核对。 | [rules](backend/tests/test_rules.py)、[api](backend/tests/test_api.py) |
 | 复核导出 | 超过 100 条的完整筛选、整数分、CSV 引号与换行、公式前缀处理、空结果、T4 状态、两种入口一致性与历史稳定；浏览器验证跨页下载、规则筛选和重启后文件一致。 | [exports](backend/tests/test_exports.py)、[download](frontend/src/download.test.ts)、[浏览器回归](scripts/smoke_browser.mjs) |
