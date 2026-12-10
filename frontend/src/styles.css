@@ -5,6 +5,50 @@
  * ===================================================================== */
 @layer reset, tokens, base, components, layout, motion, responsive;
 
+@layer components {
+  .workspace-bar {
+    display: grid;
+    grid-template-columns: auto auto 1fr auto;
+    align-items: center;
+    gap: 20px;
+    min-height: 52px;
+    margin: 0 calc(var(--s6) * -1);
+    padding: 8px var(--s6);
+    border-bottom: 1px solid var(--line);
+  }
+  .workspace-caption { display: flex; align-items: center; gap: 10px; font-size: 12px; }
+  .workspace-bar nav { display: flex; gap: 4px; }
+  .workspace-bar nav a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 46px;
+    min-height: 34px;
+    border: 1px solid var(--line);
+    color: inherit;
+    text-decoration: none;
+    font: 500 12px/1 var(--font-num);
+  }
+  .workspace-bar nav a[aria-current="page"], .workspace-bar nav a:hover {
+    color: var(--lime-ink);
+    background: var(--lime);
+    border-color: var(--lime);
+  }
+  .workspace-note { font-size: 12px; color: var(--muted); }
+  .workspace-bar .btn { min-height: 34px; padding: 0 12px; font-size: 12px; }
+  .workspace-recovery { max-width: 700px; margin: 12vh auto; padding: 24px; }
+  .workspace-recovery h1 { margin: 24px 0 16px; }
+  .workspace-recovery nav { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 32px; }
+  .workspace-recovery a { padding: 16px; border: 1px solid currentColor; color: inherit; }
+}
+@layer responsive {
+  @media (max-width: 720px) {
+    .workspace-bar { grid-template-columns: auto 1fr auto; gap: 10px; }
+    .workspace-caption b, .workspace-note { display: none; }
+    .workspace-bar nav a { min-width: 38px; }
+  }
+}
+
 @layer tokens {
   :root {
     --paper: #e6e6e8;

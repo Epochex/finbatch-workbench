@@ -34,7 +34,7 @@ CPM 在完整依赖图上计算；`critical_path` 表示依赖关键路径，`co
 
 普通故障的预计占用耗时为 `max(1, estimate_ms × at // 100)`；超时故障在触发后停滞，持续占用 worker 至 `estimate_ms × 3 + 1500 ms`。排期与执行共用此故障定义。
 
-任务状态：`PENDING → RUNNING → SUCCESS / FAILED`，上游失败后其全部待运行后继 `PENDING → SKIPPED`，独立分支继续执行。运行状态为 `RUNNING / SUCCEEDED / FAILED`，所有任务成功时运行才为 `SUCCEEDED`。同一服务只允许一个活跃运行；执行、数据重建和保存默认配置通过同一运行锁协调。
+任务状态：`PENDING → RUNNING → SUCCESS / FAILED`，上游失败后其全部待运行后继 `PENDING → SKIPPED`，独立分支继续执行。运行状态为 `RUNNING / SUCCEEDED / FAILED`，所有任务成功时运行才为 `SUCCEEDED`。同一空间只允许一个活跃运行；执行、数据重建和保存默认配置通过该空间的运行锁协调。服务固定提供三个独立空间，可同时执行三个批次。所有 `/api` 请求和 SSE 订阅可附 `workspace=1`、`2` 或 `3`，省略时选择 1；非法或重复参数返回 422。数据、默认配置、预演、历史、命中和导出按空间隔离，查询其他空间的批次返回 404。空间为演示分区，不表示用户身份。
 
 ## HTTP JSON
 

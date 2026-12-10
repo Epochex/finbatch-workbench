@@ -1,3 +1,5 @@
+import { workspaceApiPath } from "./workspace";
+
 export class ApiError extends Error {
   cycle: string[];
   constructor(message: string, cycle: string[] = []) {
@@ -21,7 +23,7 @@ export async function api<T>(
       throw error;
     }
   }
-  const response = await fetch(`/api${path}`, {
+  const response = await fetch(workspaceApiPath(`/api${path}`), {
     method,
     headers:
       body === undefined ? undefined : { "Content-Type": "application/json" },

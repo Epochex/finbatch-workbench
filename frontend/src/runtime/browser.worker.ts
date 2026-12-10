@@ -1,7 +1,9 @@
 import pythonFiles from "./python.generated.json";
+import { parseWorkspace, workspaceDatabase } from "../workspace";
 
 const PYODIDE_URL = new URL(import.meta.env.BASE_URL + "runtime/pyodide/pyodide.mjs", self.location.href).href;
-const DB_NAME = "finbatch-python-v1";
+const workspace = parseWorkspace(self.location.search);
+const DB_NAME = workspaceDatabase(workspace);
 const DB_PATH = "/finbatch.db";
 type PyBytes = { toJs(): Uint8Array; destroy(): void };
 type Python = {
@@ -101,7 +103,7 @@ async function initialize() {
   return new Promise<void>((resolve, reject) => {
     void navigator.locks.request(DB_NAME, { ifAvailable: true }, async (lock) => {
       if (!lock) {
-        reject(new Error("另一个版本的工作台正在运行，请关闭其他工作台页面后刷新"));
+        reject(new Error(`空间 ${workspace} 已由另一个工作台版本打开，请关闭该空间的旧页面后刷新，或选择其他空间`));
         return;
       }
       try {

@@ -1,4 +1,6 @@
 import type { Run } from "../types";
+import { currentWorkspace } from "../workspace";
+import workerUrl from "./browser.worker.ts?worker&url";
 
 type RuntimeError = Error & { cycle: string[] };
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void; cleanup: () => void };
@@ -20,14 +22,17 @@ function getWorker(): Worker | MessagePort {
     terminate();
     worker = undefined;
   };
+  const workspace = currentWorkspace();
+  const url = new URL(workerUrl, import.meta.url);
+  url.searchParams.set("workspace", String(workspace));
   if (typeof SharedWorker !== "undefined") {
-    const shared = new SharedWorker(new URL("./browser.worker.ts", import.meta.url), { type: "module", name: "finbatch-python" });
+    const shared = new SharedWorker(url, { type: "module", name: `finbatch-python-space-${workspace}` });
     shared.onerror = crash;
     worker = shared.port;
     terminate = () => shared.port.close();
     shared.port.start();
   } else {
-    const dedicated = new Worker(new URL("./browser.worker.ts", import.meta.url), { type: "module" });
+    const dedicated = new Worker(url, { type: "module" });
     dedicated.onerror = crash;
     worker = dedicated;
     terminate = () => dedicated.terminate();

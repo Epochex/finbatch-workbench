@@ -1,5 +1,6 @@
 import { api } from "./api";
 import type { Run } from "./types";
+import { workspaceApiPath } from "./workspace";
 
 type Callbacks = {
   receive: (run: Run) => void;
@@ -40,7 +41,7 @@ export function subscribeRun(id: string, callbacks: Callbacks): () => void {
     inFlight = false;
   let timer: ReturnType<typeof setInterval> | undefined;
   const abort = new AbortController(),
-    source = new EventSource("/api/runs/" + encodeURIComponent(id) + "/events");
+    source = new EventSource(workspaceApiPath("/api/runs/" + encodeURIComponent(id) + "/events"));
   const stop = () => {
     source.close();
     if (timer) clearInterval(timer);
