@@ -15,6 +15,7 @@ export function WorkspaceBar({ notify }: { notify: (message: string) => void }) 
       <nav aria-label="选择演示空间">
         {WORKSPACES.map((id) => (
           <a key={id} href={workspaceLink(id)} aria-current={current === id ? "page" : undefined}
+            onClick={(event) => { if (current === id) event.preventDefault(); }}
             target={current === id ? undefined : "_blank"} rel="noopener noreferrer"
             aria-label={`空间 ${String(id).padStart(2, "0")}${current === id ? "（当前）" : "（新标签页打开）"}`}>
             {String(id).padStart(2, "0")}{current !== id && <span aria-hidden="true"> ↗</span>}

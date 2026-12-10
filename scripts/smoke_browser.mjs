@@ -65,6 +65,9 @@ async function exportedCsv(name) {
 try {
   await page.goto(base);
   await page.getByRole("button", { name: /^启动执行/ }).waitFor({ timeout: 60000 });
+  const originalUrl = page.url();
+  await page.getByRole("link", { name: "空间 01（当前）", exact: true }).click();
+  assert.equal(page.url(), originalUrl, "clicking the selected space must not reload the current workbench");
   await page.getByText("¥838,831.00", { exact: true }).first().waitFor();
   assert.match(await page.locator("body").innerText(), /¥838,831\.00/);
   result.checks.push("default plan and real 13-hit scan preview");
