@@ -3,6 +3,7 @@ import json
 import math
 import os
 import time
+from collections.abc import Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -23,14 +24,24 @@ from .domain.risk_rules import page_hits, summarize
 from .engine.executor import RunManager
 from .engine.preview import PreviewCache
 from .engine.scanner import scan
-from .workspaces import Workspace, WorkspaceMiddleware, current_workspace, workspace_path
+from .workspaces import (
+    SessionPool,
+    SessionRequest,
+    Workspace,
+    WorkspaceMiddleware,
+    current_workspace,
+    workspace_path,
+)
 
 
-def create_app(db_path: str | None = None, time_scale: float | None = None) -> FastAPI:
+def create_app(
+    db_path: str | None = None, time_scale: float | None = None, *, lease_clock: Callable[[], float] = time.monotonic,
+) -> FastAPI:
     path = db_path or os.getenv("DB_PATH", str(Path(__file__).resolve().parents[1] / "data" / "finbatch.db"))
     scale = float(os.getenv("TIME_SCALE", "1")) if time_scale is None else time_scale
     if not math.isfinite(scale) or scale <= 0:
         raise ValueError("TIME_SCALE 须为正有限数")
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         # Register each repository before recovery so partial startup also closes it.
@@ -48,6 +59,7 @@ def create_app(db_path: str | None = None, time_scale: float | None = None) -> F
             app.state.repo = first.repo
             app.state.manager = first.manager
             app.state.preview = first.preview
+            app.state.sessions = SessionPool(app.state.workspaces, lease_clock)
             yield
 
     app = FastAPI(title="FinBatch Workbench", version=__version__, lifespan=lifespan)
@@ -108,6 +120,18 @@ def create_app(db_path: str | None = None, time_scale: float | None = None) -> F
     @app.get("/api/health")
     async def health():
         return {"status": "ok", "service": "FinBatch Workbench"}
+
+    @app.post("/api/workspaces/session")
+    async def claim_session(body: SessionRequest):
+        return app.state.sessions.claim(body)
+
+    @app.post("/api/workspaces/session/heartbeat")
+    async def heartbeat_session(body: SessionRequest):
+        return app.state.sessions.heartbeat(body)
+
+    @app.post("/api/workspaces/session/release")
+    async def release_session(body: SessionRequest):
+        return app.state.sessions.release(body)
 
     @app.get("/api/tasks")
     async def get_tasks():

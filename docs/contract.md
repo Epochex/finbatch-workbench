@@ -38,6 +38,10 @@ CPM 在完整依赖图上计算；`critical_path` 表示依赖关键路径，`co
 
 ## HTTP JSON
 
+网页使用单一入口，传输层自动领取演示会话。`POST /api/workspaces/session` 接收 `{session_id: UUID, generation: 正整数}`，返回 `{workspace: 1|2|3, ttl_seconds: 180}`；同一路径下的 `/heartbeat` 续期，`/release` 释放，正文相同。刷新递增代次并优先恢复原空间，旧代次、过期证明和跨空间证明返回 409；输入不合法返回 422。执行或重建中的空间保持占用，到工作结束后回收。
+
+领取后，JSON 请求附 `X-FinBatch-Session`、`X-FinBatch-Generation` 请求头，SSE 使用 `session_id`、`generation` 查询参数，并由适配层附相应 `workspace`。原显式空间 API 保留给脚本和集成测试；会话编号用于演示隔离，身份认证由后续部署层承担。页面地址不携带这些参数。
+
 | 请求 | 输入或输出 |
 | --- | --- |
 | `GET /api/health` | `{status:'ok',service:'FinBatch Workbench'}` |

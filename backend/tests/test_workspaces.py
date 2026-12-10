@@ -3,6 +3,7 @@ import json
 import sqlite3
 import threading
 import time
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -145,6 +146,128 @@ def test_live_sse_keeps_workspace_context_until_run_completion(tmp_path):
                 )
 
     asyncio.run(scenario())
+
+
+def session_body(session_id=None, generation=1):
+    return {"session_id": session_id or str(uuid4()), "generation": generation}
+
+
+def session_headers(body):
+    return {
+        "X-FinBatch-Session": body["session_id"],
+        "X-FinBatch-Generation": str(body["generation"]),
+    }
+
+
+def test_session_capacity_renewal_reload_and_old_document_release(tmp_path):
+    clock = [0.0]
+    with TestClient(create_app(str(tmp_path / "demo.db"), lease_clock=lambda: clock[0])) as client:
+        first, second, third, fourth = [session_body() for _ in range(4)]
+        for expected, body in enumerate((first, second, third), 1):
+            claim = client.post("/api/workspaces/session", json=body)
+            assert claim.status_code == 200
+            assert claim.json() == {"workspace": expected, "ttl_seconds": 180}
+        full = client.post("/api/workspaces/session", json=fourth)
+        assert full.status_code == 409
+        assert full.headers["content-type"].startswith("application/problem+json")
+        newer = {**second, "generation": 2}
+        assert client.post("/api/workspaces/session", json=newer).json()["workspace"] == 2
+        for route in ("", "/heartbeat", "/release"):
+            assert client.post(f"/api/workspaces/session{route}", json=second).status_code == 409
+        assert client.get("/api/tasks?workspace=2", headers=session_headers(newer)).status_code == 200
+        clock[0] = 100
+        assert client.post("/api/workspaces/session/heartbeat", json=newer).status_code == 200
+        clock[0] = 200
+        assert client.get("/api/tasks?workspace=2", headers=session_headers(newer)).status_code == 200
+        assert client.get("/api/tasks?workspace=1", headers=session_headers(first)).status_code == 409
+        assert client.post("/api/workspaces/session", json=fourth).json()["workspace"] == 1
+        assert client.post("/api/workspaces/session/release", json=newer).status_code == 200
+        replacement = session_body()
+        assert client.post("/api/workspaces/session", json=replacement).json()["workspace"] == 2
+        assert client.get("/api/tasks?workspace=2", headers=session_headers(newer)).status_code == 409
+
+
+def test_expired_or_released_active_batch_cannot_be_reassigned(tmp_path):
+    clock = [0.0]
+    with TestClient(create_app(str(tmp_path / "demo.db"), time_scale=10, lease_clock=lambda: clock[0])) as client:
+        sessions = [session_body() for _ in range(3)]
+        for space, body in enumerate(sessions, 1):
+            assert client.post("/api/workspaces/session", json=body).json()["workspace"] == space
+            assert client.post(f"/api/runs?workspace={space}", json={}, headers=session_headers(body)).status_code == 202
+        assert client.post("/api/workspaces/session/release", json=sessions[0]).status_code == 200
+        clock[0] = 181
+        assert client.post("/api/workspaces/session", json=session_body()).status_code == 409
+        resumed = {**sessions[1], "generation": 2}
+        assert client.post("/api/workspaces/session", json=resumed).json()["workspace"] == 2
+        client.portal.call(client.app.state.workspaces[1].manager.close)
+        assert client.post("/api/workspaces/session", json=session_body()).json()["workspace"] == 1
+
+
+def test_session_proof_cannot_select_another_space_and_sse_accepts_query_proof(tmp_path):
+    with TestClient(create_app(str(tmp_path / "demo.db"), time_scale=0.005)) as client:
+        body = session_body()
+        assert client.post("/api/workspaces/session", json=body).json()["workspace"] == 1
+        assert client.get("/api/tasks?workspace=2", headers=session_headers(body)).status_code == 409
+        run_id = client.post("/api/runs", json={}, headers=session_headers(body)).json()["run_id"]
+        finish(client, run_id, 1)
+        query = f"workspace=1&session_id={body['session_id']}&generation=1"
+        streamed = client.get(f"/api/runs/{run_id}/events?{query}")
+        assert streamed.status_code == 200 and "event: run.completed" in streamed.text
+        assert client.post("/api/workspaces/session", json={**body, "generation": 2}).status_code == 200
+        assert client.get(f"/api/runs/{run_id}/events?{query}").status_code == 409
+        assert client.get("/api/tasks", headers=session_headers(session_body())).status_code == 409
+
+
+@pytest.mark.parametrize("changes", [
+    {"session_id": "bad"}, {"generation": 0}, {"generation": -1}, {"generation": "1"},
+    {"generation": True}, {"generation": 1.5}, {"extra": "unexpected"},
+])
+def test_session_lifecycle_validates_identity_and_generation(tmp_path, changes):
+    with TestClient(create_app(str(tmp_path / "demo.db"))) as client:
+        for suffix in ("", "/heartbeat", "/release"):
+            response = client.post(f"/api/workspaces/session{suffix}", json={**session_body(), **changes})
+            assert response.status_code == 422
+            assert response.headers["content-type"].startswith("application/problem+json")
+
+
+def test_released_generation_cannot_reclaim_and_tombstones_are_pruned(tmp_path):
+    clock = [0.0]
+    with TestClient(create_app(str(tmp_path / "demo.db"), lease_clock=lambda: clock[0])) as client:
+        body = session_body(generation=10)
+        assert client.post("/api/workspaces/session", json=body).status_code == 200
+        assert client.post("/api/workspaces/session/release", json=body).status_code == 200
+        assert client.post("/api/workspaces/session", json=body).status_code == 409
+        assert client.post("/api/workspaces/session", json={**body, "generation": 9}).status_code == 409
+        assert len(client.app.state.sessions.leases) == 1
+        clock[0] = 181
+        assert client.post("/api/workspaces/session", json=session_body()).status_code == 200
+        assert body["session_id"] not in client.app.state.sessions.leases
+
+
+def test_new_document_prefers_its_previous_space_after_expiry_if_still_available(tmp_path):
+    clock = [0.0]
+    with TestClient(create_app(str(tmp_path / "demo.db"), lease_clock=lambda: clock[0])) as client:
+        assert client.post("/api/workspaces/session", json=session_body()).json()["workspace"] == 1
+        body = session_body()
+        assert client.post("/api/workspaces/session", json=body).json()["workspace"] == 2
+        clock[0] = 181
+        assert client.post("/api/workspaces/session", json={**body, "generation": 2}).json()["workspace"] == 2
+
+
+@pytest.mark.parametrize("query,headers", [
+    ("session_id=bad&generation=1", {}),
+    ("generation=1", {}),
+    ("generation=1&generation=2&session_id=bad", {}),
+    ("", {"X-FinBatch-Session": "bad", "X-FinBatch-Generation": "1"}),
+    ("", {"X-FinBatch-Session": str(uuid4())}),
+    ("", {"X-FinBatch-Session": str(uuid4()), "X-FinBatch-Generation": "0"}),
+    ("", {"X-FinBatch-Session": str(uuid4()), "X-FinBatch-Generation": "1.0"}),
+])
+def test_malformed_session_proof_returns_problem_details(tmp_path, query, headers):
+    with TestClient(create_app(str(tmp_path / "demo.db"))) as client:
+        response = client.get(f"/api/tasks?{query}", headers=headers)
+        assert response.status_code == 422
+        assert response.headers["content-type"].startswith("application/problem+json")
 
 
 @pytest.mark.parametrize("workspace", [2, 3])

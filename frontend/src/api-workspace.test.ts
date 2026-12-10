@@ -5,7 +5,8 @@ import { subscribeRun } from "./stream";
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it("routes filtered API reads and writes to the page's workspace", async () => {
-  vi.stubGlobal("location", { search: "?workspace=3" });
+  vi.stubGlobal("location", { search: "" });
+  vi.stubGlobal("sessionStorage", { getItem: () => "3" });
   const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
   vi.stubGlobal("fetch", fetch);
   const signal = new AbortController().signal;
@@ -16,8 +17,9 @@ it("routes filtered API reads and writes to the page's workspace", async () => {
   });
 });
 
-it("rejects an invalid page workspace before sending a request", async () => {
-  vi.stubGlobal("location", { search: "?workspace=4" });
+it("rejects an invalid stored workspace before sending a request", async () => {
+  vi.stubGlobal("location", { search: "" });
+  vi.stubGlobal("sessionStorage", { getItem: () => "4" });
   const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
   vi.stubGlobal("fetch", fetch);
   await expect(api("/dataset/summary")).rejects.toThrow("演示空间");
@@ -25,7 +27,8 @@ it("rejects an invalid page workspace before sending a request", async () => {
 });
 
 it("keeps SSE and fallback snapshot reads in the same workspace", async () => {
-  vi.stubGlobal("location", { search: "?workspace=2" });
+  vi.stubGlobal("location", { search: "" });
+  vi.stubGlobal("sessionStorage", { getItem: () => "2" });
   let streamUrl = "";
   const close = vi.fn();
   class Source {

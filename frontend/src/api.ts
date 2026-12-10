@@ -1,4 +1,5 @@
 import { workspaceApiPath } from "./workspace";
+import { ensureWorkspace, sessionHeaders } from "./session";
 
 export class ApiError extends Error {
   cycle: string[];
@@ -13,6 +14,8 @@ export async function api<T>(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
+  await ensureWorkspace();
+  signal?.throwIfAborted();
   if (import.meta.env.VITE_RUNTIME === "browser") {
     const { browserRequest } = await import("./runtime/browser");
     try {
@@ -25,8 +28,7 @@ export async function api<T>(
   }
   const response = await fetch(workspaceApiPath(`/api${path}`), {
     method,
-    headers:
-      body === undefined ? undefined : { "Content-Type": "application/json" },
+    headers: body === undefined ? sessionHeaders() : { ...sessionHeaders(), "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   });

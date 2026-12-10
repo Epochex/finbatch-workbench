@@ -21,7 +21,6 @@ import { PAGE_SIZE, useWorkbench } from "./useWorkbench";
 import type { Workbench } from "./useWorkbench";
 import type { Task } from "./types";
 import { version } from "../package.json";
-import { WorkspaceBar } from "./WorkspaceBar";
 
 type Phase = "config" | "cycle" | "ready" | "run" | "done" | "history";
 
@@ -1564,7 +1563,6 @@ export default function App() {
     <TraceCtx.Provider value={traceCtx}>
     <div className={"app phase-" + phase}>
       <TopBar w={w} step={step} dark={dark} setDark={setDark} openHistory={openHistory} unread={unread} />
-      <WorkspaceBar notify={w.notify} />
       <GuideBar phase={phase} w={w} />
       <main className="stage">
         <Params w={w} onSelect={setSelected} openFault={() => setFaultOpen(true)} />
