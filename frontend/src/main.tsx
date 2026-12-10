@@ -7,14 +7,11 @@ import "@fontsource/jost/700.css";
 import "@fontsource/ibm-plex-mono/400.css";
 import "@fontsource/ibm-plex-mono/500.css";
 import App from "./App";
-import { currentWorkspace } from "./workspace";
-import { WorkspaceRecovery } from "./WorkspaceBar";
+import { normalizeEntry } from "./workspace";
 import "./styles.css";
-let workspaceError = "";
-try { currentWorkspace(); }
-catch (error) { workspaceError = error instanceof Error ? error.message : "请选择一个演示空间"; }
+normalizeEntry();
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    {workspaceError ? <WorkspaceRecovery error={workspaceError} /> : <App />}
+    <App />
   </React.StrictMode>,
 );

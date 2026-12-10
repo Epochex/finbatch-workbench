@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
-import { parseWorkspace, workspaceApiPath, workspaceDatabase, workspaceLink, WORKSPACES } from "./workspace";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { entryUrl, normalizeEntry, parseWorkspace, workspaceApiPath, workspaceDatabase, WORKSPACES } from "./workspace";
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe("demo workspace links and identity", () => {
   it("preserves the default archive and provides three distinct database identities", () => {
@@ -25,8 +27,17 @@ describe("demo workspace links and identity", () => {
       .toBe("/api/runs/a/risk-export?rule=R3&workspace=2");
   });
 
-  it("creates a shareable link without losing the site base path or other URL state", () => {
+  it("shares one canonical entry URL for every automatically assigned space", () => {
     const href = "https://example.com/finbatch-workbench/?lang=zh&workspace=1#results";
-    expect(workspaceLink(3, href)).toBe("https://example.com/finbatch-workbench/?lang=zh&workspace=3#results");
+    expect(entryUrl(href)).toBe("https://example.com/finbatch-workbench/");
+  });
+
+  it("normalizes legacy entry parameters without navigation or extra UI", () => {
+    const url = new URL("https://example.com/finbatch-workbench/?workspace=2#results");
+    vi.stubGlobal("location", url);
+    const replaceState = vi.fn();
+    vi.stubGlobal("history", { state: { retained: true }, replaceState });
+    normalizeEntry();
+    expect(replaceState).toHaveBeenCalledWith({ retained: true }, "", "https://example.com/finbatch-workbench/");
   });
 });
